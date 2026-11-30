@@ -64,3 +64,10 @@ chiude in perdita la maggior parte delle operazioni.
    aumenta il rischio di trovare un risultato casuale.
 4. Avviare il segnale LLM solo in modalità osservazione (forward test senza ordini), per
    accumulare un campione non contaminato.
+
+## Aggiornamento del 30/11/2026
+
+Lo studio si riproduce con i parametri fissati nel codice; con il filtro sulle note dei Form 4 la
+conclusione non cambia (variante C fuori campione a 60 sedute: −3,17% contro SPY). Dettagli in
+[fase2-filtri.md](fase2-filtri.md). Il sistema ora misura in forward test l'ipotesi dichiarata il
+25/11 ([fase2-holdout.md](fase2-holdout.md)), senza denaro reale.

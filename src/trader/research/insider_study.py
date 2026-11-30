@@ -384,7 +384,7 @@ def render_markdown(results: dict[str, Any]) -> str:
     lines += [
         "",
         f"## Portafoglio simulato da 1.000 USD (variante {results['chosen_variant']}, "
-        "stesso dimensionamento e motore di rischio della produzione)",
+        "stesso dimensionamento e motore di rischio della produzione, limiti di rischio della fase 2)",
         "",
         "| Campione | Operazioni | Rendimento | SPY | Differenza | Max drawdown | Sharpe | % positive |",
         "|---|---|---|---|---|---|---|---|",
