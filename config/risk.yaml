@@ -2,8 +2,12 @@
 # Percentuali espresse come frazioni dell'equity (0.12 = 12%).
 # Ogni modifica deve passare dai test: `uv run pytest tests/test_risk.py`.
 
+# Capitale usato dal sistema: dimensionamento e limiti di esposizione usano min(equity, capital_cap).
+# Il conto paper IBKR parte con 1.000.000 USD: il tetto fa operare il sistema come sul conto reale.
+capital_cap: 1000               # USD
+
 # Dimensionamento
-risk_per_trade_pct: 0.01        # perdita massima prevista per trade (entrata -> stop)
+risk_per_trade_pct: 0.02        # perdita massima prevista per trade (entrata -> stop): 20 USD su 1.000
 max_position_pct: 0.12          # peso massimo di un singolo titolo
 max_positions: 10
 allow_add_to_position: false   # niente incrementi di posizioni già aperte
@@ -11,7 +15,7 @@ max_gross_exposure_pct: 1.0     # conto cash: nessuna leva
 min_conviction: 0.5
 default_stop_loss_pct: 0.08
 min_stop_loss_pct: 0.02
-max_stop_loss_pct: 0.20
+max_stop_loss_pct: 0.25         # lo stop catastrofico del segnale insider (config/signals.yaml)
 allow_fractional: true
 qty_step: 0.0001
 limit_offset_pct: 0.002         # limite d'acquisto = ask + 0,2%

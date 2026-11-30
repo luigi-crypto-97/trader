@@ -57,3 +57,19 @@ def test_sessions_and_closes() -> None:
     assert not is_trading_day(date(2026, 11, 28)) and next_trading_day(friday) == date(2026, 11, 30)
     assert first_session_close_after(et(date(2026, 11, 26), 16, 0)) == et(friday, 18, 0)
     assert first_session_close_after(et(friday, 15, 0)) == et(friday, 18, 0)
+
+
+def test_sessions_closed_between_and_entry_day() -> None:
+    from trader.broker.calendar import first_session_open_after, nth_session_after, sessions_closed_between
+
+    fri_after_early_close = datetime(2026, 11, 27, 18, 30, tzinfo=UTC)  # 13:30 NY, early close at 13:00
+    mon_morning = datetime(2026, 11, 30, 14, 0, tzinfo=UTC)
+    assert sessions_closed_between(fri_after_early_close, mon_morning) == 0
+    wed_morning = datetime(2026, 11, 25, 15, 0, tzinfo=UTC)
+    assert sessions_closed_between(wed_morning, mon_morning) == 2  # Wednesday and Friday (Thursday closed)
+    assert sessions_closed_between(mon_morning, wed_morning) == 0
+    assert first_session_open_after(datetime(2026, 11, 25, 22, 0, tzinfo=UTC)) == date(2026, 11, 27)
+    assert first_session_open_after(mon_morning) == date(2026, 11, 30)  # before the 9:30 open
+    assert first_session_open_after(datetime(2026, 11, 30, 15, 0, tzinfo=UTC)) == date(2026, 12, 1)
+    assert nth_session_after(date(2026, 11, 25), 1) == date(2026, 11, 25)
+    assert nth_session_after(date(2026, 11, 25), 2) == date(2026, 11, 27)

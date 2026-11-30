@@ -134,3 +134,36 @@ def first_session_close_after(ts: datetime) -> datetime:
     if is_trading_day(d) and ts < session_close(d):
         return session_close(d)
     return session_close(next_trading_day(d))
+
+
+def sessions_closed_between(start: datetime, end: datetime) -> int:
+    """Number of NYSE sessions whose close falls in (start, end]."""
+    if end <= start:
+        return 0
+    n = 0
+    d = start.astimezone(NEW_YORK).date()
+    last = end.astimezone(NEW_YORK).date()
+    while d <= last:
+        if is_trading_day(d) and start < session_close(d) <= end:
+            n += 1
+        d += timedelta(days=1)
+    return n
+
+
+def first_session_open_after(ts: datetime) -> date:
+    """Trading day of the first session that opens strictly after ``ts`` (next possible entry)."""
+    d = ts.astimezone(NEW_YORK).date()
+    if is_trading_day(d) and ts < session_open(d):
+        return d
+    return next_trading_day(d)
+
+
+def nth_session_after(d: date, n: int) -> date:
+    """The n-th trading day counting ``d`` (a trading day) as the first: n=1 returns ``d``."""
+    if n < 1:
+        raise ValueError("n must be >= 1")
+    if not is_trading_day(d):
+        raise ValueError(f"{d} is not a trading day")
+    for _ in range(n - 1):
+        d = next_trading_day(d)
+    return d

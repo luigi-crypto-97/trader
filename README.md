@@ -13,11 +13,20 @@ Sistema di trading **per conto proprio** su azioni USA (conto personale, residen
 > Software sperimentale. Il denaro investito può essere perso del tutto. Nessun output del sistema
 > è consulenza finanziaria o fiscale. La parte fiscale è una bozza da far verificare al commercialista.
 
-## Avvio rapido (broker simulato)
+## Messa in esercizio (IBKR paper, Docker)
+
+```bash
+./scripts/setup.sh
+```
+
+Chiede le credenziali, scrive `.env` e avvia IB Gateway e il sistema. I passaggi che richiedono
+il tuo intervento sono elencati in [docs/RUNBOOK.md](docs/RUNBOOK.md#1-cosa-devi-fare-tu-una-volta-sola).
+
+## Avvio rapido per sviluppo (broker simulato)
 
 ```bash
 uv sync --all-extras
-cp .env.example .env            # imposta almeno TRADER_SEC_USER_AGENT
+export TRADER_SEC_USER_AGENT='Nome Cognome email@esempio.it'
 cp config/restricted_list.example.txt config/restricted_list.txt
 uv run trader doctor            # verifica configurazione
 uv run trader ingest day 2026-11-23
@@ -58,6 +67,8 @@ Fonte (insider / LLM / agente MCP)
 | `trader audit verify` | Verifica dell'integrità del registro |
 | `trader tax 2026` | Bozza fiscale (RT, IVAFE/RW) |
 | `trader backtest --prices DIR START END` | Backtest del segnale insider |
+| `trader research forward` | Forward test dell'ipotesi del 25/11/2026 (contro IWM) |
+| `trader ingest refresh-flags` | Rilegge le note dei Form 4 già salvati |
 
 ## Documentazione
 

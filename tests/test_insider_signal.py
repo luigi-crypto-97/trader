@@ -147,3 +147,127 @@ def test_dataset_timestamp_visible_only_from_next_session(tmp_path: Path) -> Non
     next_close = datetime(2026, 11, 24, 16, tzinfo=NEW_YORK).astimezone(UTC)
     assert find_insider_clusters(db, same_day_close) == []
     assert [s.ticker for s in find_insider_clusters(db, next_close)] == ["DSET"]
+
+
+# ------------------------------------------------- data quality, freshness, cooldown
+
+
+def _flag(db: Database, acc: str, **flags: bool) -> None:
+    from sqlalchemy import update
+
+    with db.session() as s:
+        s.execute(update(InsiderTransactionRow).where(InsiderTransactionRow.accession == acc).values(**flags))
+
+
+def _pair(db: Database, ticker: str, newest: datetime) -> None:
+    add_tx(
+        db,
+        acc=f"{ticker}-1",
+        ticker=ticker,
+        owner=1,
+        shares="4000",
+        price="30",
+        accepted=newest - timedelta(days=1),
+    )
+    add_tx(db, acc=f"{ticker}-2", ticker=ticker, owner=2, shares="4000", price="30", accepted=newest)
+
+
+def test_plan_offering_and_converted_purchases_do_not_form_clusters(tmp_path: Path) -> None:
+    db = db_at(tmp_path)
+    for ticker, flag in (("ESPP", "plan_purchase"), ("IPO", "offering_purchase"), ("ADR", "converted_price")):
+        _pair(db, ticker, NOW - timedelta(hours=3))
+        _flag(db, f"{ticker}-2", **{flag: True})
+    _pair(db, "REAL", NOW - timedelta(hours=3))
+    assert [s.ticker for s in find_insider_clusters(db, NOW)] == ["REAL"]
+    loose = InsiderClusterParams(
+        exclude_plan_purchases=False, exclude_offering_purchases=False, exclude_converted_prices=False
+    )
+    assert [s.ticker for s in find_insider_clusters(db, NOW, loose)] == ["ADR", "ESPP", "IPO", "REAL"]
+
+
+def test_only_fresh_clusters_are_proposed(tmp_path: Path) -> None:
+    db = db_at(tmp_path)
+    now = datetime(2026, 11, 30, 14, 0, tzinfo=UTC)  # Monday 09:00 New York, before the open
+    _pair(db, "FRI", datetime(2026, 11, 27, 21, 0, tzinfo=UTC))  # Friday 16:00 NY, after the early close
+    _pair(db, "THU", datetime(2026, 11, 25, 15, 0, tzinfo=UTC))  # Wednesday morning: 2 sessions closed since
+    assert [s.ticker for s in find_insider_clusters(db, now)] == ["FRI"]
+    assert {
+        s.ticker for s in find_insider_clusters(db, now, InsiderClusterParams(max_stale_sessions=None))
+    } == {
+        "FRI",
+        "THU",
+    }
+
+
+def test_ticker_not_proposed_again_within_cooldown(tmp_path: Path) -> None:
+    from trader.db import SignalRow
+
+    db = db_at(tmp_path)
+    _pair(db, "ACME", NOW - timedelta(hours=2))
+    (first,) = find_insider_clusters(db, NOW)
+    with db.session() as s:
+        s.add(
+            SignalRow(
+                id="x1",
+                created_at=NOW - timedelta(days=10),
+                updated_at=NOW - timedelta(days=10),
+                source="insider_cluster",
+                ticker="ACME",
+                side="BUY",
+                horizon_days=60,
+                conviction=D("0.6"),
+                stop_loss_pct=D("0.1"),
+                thesis="t",
+                evidence="[]",
+                dedup_key="insider_cluster:ACME:old",
+                status="REJECTED",
+            )
+        )
+    assert find_insider_clusters(db, NOW) == []
+    assert find_insider_clusters(db, NOW + timedelta(days=21), InsiderClusterParams(max_stale_sessions=None))
+    assert first.ticker == "ACME"
+
+
+def test_horizon_in_sessions_skips_holidays(tmp_path: Path) -> None:
+    db = db_at(tmp_path)
+    now = datetime(2026, 11, 25, 22, 0, tzinfo=UTC)  # Wednesday after the close
+    _pair(db, "ACME", now - timedelta(hours=1))
+    (sig,) = find_insider_clusters(db, now, InsiderClusterParams(horizon_sessions=3))
+    # Entry Friday 27/11 (Thanksgiving closed); 3rd session is Tuesday 1/12 -> 4 calendar days.
+    assert sig.horizon_days == 4
+
+
+def test_load_params_from_yaml(tmp_path: Path) -> None:
+    import pytest
+
+    from trader.signals.insider import load_params
+
+    path = tmp_path / "signals.yaml"
+    assert load_params(path) == InsiderClusterParams()  # missing file: defaults
+    path.write_text(
+        "insider_cluster:\n  min_total_value: 500000\n  stop_loss_pct: 0.25\n  horizon_sessions: 60\n"
+    )
+    p = load_params(path)
+    assert p.min_total_value == D("500000") and p.stop_loss_pct == D("0.25") and p.horizon_sessions == 60
+    assert isinstance(p.stop_loss_pct, D)
+    path.write_text("insider_cluster:\n  min_totl_value: 1\n")
+    with pytest.raises(ValueError, match="unknown"):
+        load_params(path)
+    path.write_text("insider_cluster:\n  stop_loss_pct: 1.5\n")
+    with pytest.raises(ValueError, match="stop_loss_pct"):
+        load_params(path)
+
+
+def test_repository_signal_config_is_the_preregistered_hypothesis() -> None:
+    from trader.config import Settings
+    from trader.signals.insider import load_params
+
+    p = load_params(Settings().signals_config_path)
+    assert (p.min_insiders, p.min_total_value, p.horizon_sessions, p.stop_loss_pct) == (
+        2,
+        D("500000"),
+        60,
+        D("0.25"),
+    )
+    limits = Settings().risk_limits()
+    assert limits.min_stop_loss_pct <= p.stop_loss_pct <= limits.max_stop_loss_pct  # not clamped by sizing

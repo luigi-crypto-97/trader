@@ -235,13 +235,19 @@ class RiskEngine:
         )
 
         if equity > 0:
+            base = lim.sizing_equity(equity)  # position and exposure limits apply to the capped capital
+            basis = "equity" if base == equity else f"capital cap {base}"
             existing = account.positions.get(order.ticker)
             existing_value = existing.market_value if existing else Decimal("0")
             same_pending = state.pending_buys.get(order.ticker, Decimal("0"))
-            pos_pct = (existing_value + same_pending + notional) / equity
-            c.add("max_position", pos_pct <= lim.max_position_pct, f"position {_pct(pos_pct)} of equity")
-            gross_pct = (account.gross_exposure + pending_total + notional) / equity
-            c.add("max_gross_exposure", gross_pct <= lim.max_gross_exposure_pct, f"gross {_pct(gross_pct)}")
+            pos_pct = (existing_value + same_pending + notional) / base
+            c.add("max_position", pos_pct <= lim.max_position_pct, f"position {_pct(pos_pct)} of {basis}")
+            gross_pct = (account.gross_exposure + pending_total + notional) / base
+            c.add(
+                "max_gross_exposure",
+                gross_pct <= lim.max_gross_exposure_pct,
+                f"gross {_pct(gross_pct)} of {basis}",
+            )
             names = set(account.positions) | set(state.pending_buys)
             opened = len(names) + (0 if order.ticker in names else 1)
             c.add(

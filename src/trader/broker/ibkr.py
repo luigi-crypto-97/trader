@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Callable
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -36,6 +36,9 @@ from trader.domain import (
 )
 
 log = logging.getLogger(__name__)
+
+DELAYED_DATA_TYPES = frozenset({3, 4})  # 3 delayed, 4 delayed-frozen (IBKR API)
+DELAYED_DATA_LAG = timedelta(minutes=15)
 
 UNSET_DOUBLE = 1.7976931348623157e308
 _STATUS = {
@@ -206,6 +209,10 @@ class IbkrBroker:
             return None
         t = tickers[0]
         ts = t.time if isinstance(t.time, datetime) and t.time.tzinfo else self.clock()
+        if getattr(t, "marketDataType", 1) in DELAYED_DATA_TYPES:
+            # Without a real-time subscription IBKR sends US quotes 15 minutes late: date them
+            # honestly so the freshness check blocks entries instead of trading on stale prices.
+            ts -= DELAYED_DATA_LAG
         bid, ask, last = _num(t.bid), _num(t.ask), _num(t.last) or _num(t.close)
         if bid is None and ask is None and last is None:
             return None

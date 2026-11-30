@@ -2,10 +2,64 @@
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+
+# Footnote patterns that mark a purchase coded "P" which is not a discretionary open-market buy.
+# They are matched only against the footnotes a transaction references, never the whole filing.
+_PLAN = re.compile(
+    r"employee stock purchase|\bespp\b|stock purchase plan|dividend reinvestment|\bdrip\b|401\(k\)|\b401k\b"
+    r"|savings plan|incentive plan|bonus plan|deferred compensation|automatic investment"
+    r"|matching contribution|\b10b5-1\b",
+    re.IGNORECASE,
+)
+_NOT_PLAN = re.compile(r"\bnot\b[^.]{0,60}\b(10b5-1|plan)\b", re.IGNORECASE)
+_OFFERING = re.compile(
+    r"initial public offering|\bipo\b|public offering|underwritten|private placement|registered direct"
+    r"|rights offering|subscription agreement|securities purchase agreement|concurrent placement",
+    re.IGNORECASE,
+)
+_CONVERTED_WORDS = re.compile(
+    r"\btranslated\b[^.]{0,80}\b(from|at|into|using)\b|exchange rate|new taiwan dollars?|pounds? sterling"
+    r"|swiss francs?|\beuros?\b|\byen\b|\brupees?\b|\brenminbi\b"
+    r"|\bconverted\b[^.]{0,40}\bfrom\b[^.]{0,30}\b(dollars?|currency)\b",
+    re.IGNORECASE,
+)
+_CURRENCY_CODES = re.compile(
+    r"\b(NT|HK|NZ|S|A|C)\$|\b(RMB|CNY|TWD|HKD|CHF|EUR|GBP|JPY|CAD|AUD|ILS|NIS|SEK|DKK|NOK|INR|BRL|ARS|MXN|KRW|SGD|ZAR)\b"
+)
+# Parts of a transaction whose footnotes describe holdings rather than the transaction itself
+# (e.g. "includes shares acquired under the ESPP"): ignored when classifying the purchase.
+_HOLDING_PARTS = frozenset({"postTransactionAmounts", "ownershipNature"})
+
+
+@dataclass(frozen=True)
+class FootnoteFlags:
+    """What the footnotes attached to one transaction say about it."""
+
+    plan_purchase: bool = False  # ESPP, dividend reinvestment, 401(k), incentive/bonus plan, 10b5-1
+    offering_purchase: bool = False  # IPO, underwritten or registered offering, private placement
+    converted_price: bool = False  # price translated from another currency (not USD per listed share)
+
+    @property
+    def any(self) -> bool:
+        return self.plan_purchase or self.offering_purchase or self.converted_price
+
+
+def classify_footnotes(texts: Iterable[str]) -> FootnoteFlags:
+    joined = " ".join(" ".join(t.split()) for t in texts)
+    if not joined:
+        return FootnoteFlags()
+    plan = bool(_PLAN.search(joined)) and not _NOT_PLAN.search(joined)
+    return FootnoteFlags(
+        plan_purchase=plan,
+        offering_purchase=bool(_OFFERING.search(joined)),
+        converted_price=bool(_CONVERTED_WORDS.search(joined) or _CURRENCY_CODES.search(joined)),
+    )
 
 
 class OwnershipParseError(ValueError):
@@ -33,6 +87,7 @@ class InsiderTransaction:
     price: Decimal | None
     shares_owned_after: Decimal | None
     direct: bool
+    flags: FootnoteFlags = FootnoteFlags()
 
     @property
     def value(self) -> Decimal:
@@ -113,6 +168,9 @@ def parse_ownership_xml(xml: str) -> OwnershipDocument:
     if not owners:
         raise OwnershipParseError("no reporting owner")
 
+    footnotes = {
+        fn.get("id", ""): "".join(fn.itertext()) for fn in root.findall("footnotes/footnote") if fn.get("id")
+    }
     transactions = []
     for seq, tx in enumerate(root.findall("nonDerivativeTable/nonDerivativeTransaction")):
         shares = _decimal(_text(tx, "transactionAmounts/transactionShares/value"))
@@ -132,6 +190,12 @@ def parse_ownership_xml(xml: str) -> OwnershipDocument:
                     _text(tx, "postTransactionAmounts/sharesOwnedFollowingTransaction/value")
                 ),
                 direct=_text(tx, "ownershipNature/directOrIndirectOwnership/value") != "I",
+                flags=classify_footnotes(
+                    footnotes.get(ref.get("id", ""), "")
+                    for part in tx
+                    if part.tag not in _HOLDING_PARTS
+                    for ref in part.iter("footnoteId")
+                ),
             )
         )
 

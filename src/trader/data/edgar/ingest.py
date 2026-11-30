@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 LISTED_EXCHANGES = frozenset({"NYSE", "Nasdaq"})
 SUPPORTED_FORMS = frozenset({"4", "8-K"})
+ARCHIVES = "https://www.sec.gov/Archives/"
 TICKER_CACHE_KEY = "sec_ticker_map"
 MAX_TICKER_MAP_AGE_DAYS = 7
 
@@ -168,6 +169,83 @@ class EdgarIngestor:
                 pool.shutdown(wait=True, cancel_futures=True)
         return report
 
+    def refresh_flags(self, *, since: datetime | None = None, deadline: float | None = None) -> IngestReport:
+        """Re-read the Form 4 of every purchase (code P) stored before footnotes were parsed and fill
+        its footnote flags. Rows are matched on (transaction date, shares, price), so it works for
+        rows loaded from the feed and from the quarterly data sets alike. Idempotent."""
+        with self.db.session() as s:
+            q = select(InsiderTransactionRow.accession).where(
+                InsiderTransactionRow.code == "P", InsiderTransactionRow.footnotes_parsed.is_(False)
+            )
+            if since is not None:
+                q = q.where(InsiderTransactionRow.accepted_at >= since)
+            accessions = sorted(set(s.scalars(q.distinct())))
+            urls: dict[str, str] = {}
+            for i in range(0, len(accessions), 900):
+                chunk = accessions[i : i + 900]
+                for acc, url in s.execute(
+                    select(FilingRow.accession, FilingRow.url).where(FilingRow.accession.in_(chunk))
+                ):
+                    urls[acc] = url
+        todo = [a for a in accessions if urls.get(a, "").startswith(ARCHIVES)]
+        report = IngestReport(candidates=len(accessions))
+
+        def fetch(acc: str) -> tuple[str, Submission | Exception]:
+            try:
+                path = urls[acc].removeprefix(ARCHIVES)
+                return acc, parse_submission(self.client.submission_text(path, deadline=deadline))
+            except (SubmissionParseError, ValueError, RuntimeError) as exc:
+                return acc, exc
+
+        pool = ThreadPoolExecutor(max_workers=self.workers) if self.workers > 1 else None
+        results: Iterable[tuple[str, Submission | Exception]] = (
+            pool.map(fetch, todo) if pool else map(fetch, todo)
+        )
+        try:
+            for acc, outcome in results:
+                if isinstance(outcome, EdgarDeferred):
+                    report.deferred += 1
+                    continue
+                if isinstance(outcome, EdgarError) and outcome.transient:
+                    report.download_errors += 1
+                if isinstance(outcome, Exception):
+                    report.errors.append(f"{acc}: {outcome}")
+                    continue
+                report.fetched += 1
+                try:
+                    doc = outcome.first("4")
+                    if doc is None or not doc.xml:
+                        raise SubmissionParseError("Form 4 without XML document")
+                    own = parse_ownership_xml(doc.xml)
+                except (SubmissionParseError, OwnershipParseError) as exc:
+                    report.errors.append(f"{acc}: {exc}")
+                    continue
+                parsed = {
+                    (tx.transaction_date, tx.shares, tx.price): tx.flags
+                    for tx in own.transactions
+                    if tx.code == "P"
+                }
+                with self.db.session() as s:
+                    rows = s.scalars(
+                        select(InsiderTransactionRow).where(
+                            InsiderTransactionRow.accession == acc, InsiderTransactionRow.code == "P"
+                        )
+                    )
+                    for row in rows:
+                        flags = parsed.get((row.transaction_date, row.shares, row.price))
+                        if flags is None:
+                            continue
+                        row.plan_purchase = flags.plan_purchase
+                        row.offering_purchase = flags.offering_purchase
+                        row.converted_price = flags.converted_price
+                        row.footnotes_parsed = True
+                        report.insider_rows += 1
+                report.stored += 1
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=True, cancel_futures=True)
+        return report
+
     def store(self, sub: Submission, entry: IndexEntry, tickers: dict[int, str]) -> int:
         """Persist one parsed submission. Returns the number of insider transaction rows stored."""
         now = self.clock()
@@ -221,6 +299,10 @@ class EdgarIngestor:
                             is_10b5_1=own.is_10b5_1,
                             accepted_at=sub.accepted_at,
                             ingested_at=now,
+                            plan_purchase=tx.flags.plan_purchase,
+                            offering_purchase=tx.flags.offering_purchase,
+                            converted_price=tx.flags.converted_price,
+                            footnotes_parsed=True,
                         )
                     )
                     insider_rows += 1

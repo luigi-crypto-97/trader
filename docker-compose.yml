@@ -1,0 +1,56 @@
+# Avvio: ./scripts/setup.sh (crea .env e lancia tutto). Comandi utili in docs/RUNBOOK.md.
+#
+# Due servizi:
+# - ib-gateway: IB Gateway con login automatico (IBC). L'API è raggiungibile solo dagli altri
+#   container di questo progetto (porta 4004 paper, 4003 live): nessuna porta API sull'host.
+# - trader: il ciclo continuo `trader run` (ingest SEC, segnali, rischio, Telegram, ordini).
+name: trader
+
+services:
+  ib-gateway:
+    # Versione esatta: l'immagine passerà a un altro launcher non prima del 10/01/2027 e cambierà
+    # le variabili; aggiornare solo dopo averle verificate nel README di gnzsnz/ib-gateway-docker.
+    # Stessa immagine pubblicata anche su ghcr.io/gnzsnz/ib-gateway; digest fissato per riproducibilità.
+    image: docker.io/gnzsnz/ib-gateway:10.50.1h@sha256:73be29294d028c3385fc76bc2c6118c30b6137021ca02394dda783f53e56a5b8
+    restart: unless-stopped
+    environment:
+      TWS_USERID: ${TWS_USERID:?manca TWS_USERID in .env (esegui scripts/setup.sh)}
+      TWS_PASSWORD: ${TWS_PASSWORD:?manca TWS_PASSWORD in .env}
+      TRADING_MODE: ${TRADING_MODE:-paper}
+      READ_ONLY_API: "no"
+      TWOFA_TIMEOUT_ACTION: restart
+      RELOGIN_AFTER_TWOFA_TIMEOUT: "yes"
+      AUTO_RESTART_TIME: "11:55 PM"
+      TIME_ZONE: America/New_York
+      TZ: America/New_York
+      JAVA_HEAP_SIZE: "1024"
+      VNC_SERVER_PASSWORD: ${VNC_SERVER_PASSWORD:-}
+    ports:
+      # Solo per vedere la schermata di IB Gateway in caso di problemi (VNC, se hai impostato
+      # VNC_SERVER_PASSWORD): raggiungibile unicamente da questo computer.
+      - "127.0.0.1:5900:5900"
+
+  trader:
+    build: .
+    image: trader:local
+    restart: unless-stopped
+    depends_on:
+      - ib-gateway
+    user: "${TRADER_UID:-1000}:${TRADER_GID:-1000}"
+    environment:
+      TRADER_BROKER: ibkr
+      TRADER_IBKR_HOST: ib-gateway
+      TRADER_IBKR_PORT: ${TRADER_IBKR_PORT:-4004}
+      TRADER_IBKR_ACCOUNT: ${TRADER_IBKR_ACCOUNT:-}
+      TRADER_IBKR_MARKET_DATA_TYPE: ${TRADER_IBKR_MARKET_DATA_TYPE:-1}
+      TRADER_SEC_USER_AGENT: ${TRADER_SEC_USER_AGENT:?manca TRADER_SEC_USER_AGENT in .env}
+      TRADER_TELEGRAM_BOT_TOKEN: ${TRADER_TELEGRAM_BOT_TOKEN:-}
+      TRADER_TELEGRAM_CHAT_ID: ${TRADER_TELEGRAM_CHAT_ID:-}
+      TRADER_MASSIVE_API_KEY: ${TRADER_MASSIVE_API_KEY:-}
+      TRADER_LLM_ENABLED: ${TRADER_LLM_ENABLED:-false}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      TZ: Europe/Rome
+    volumes:
+      - ./var:/app/var
+      - ./config:/app/config:ro
+    command: ["run"]

@@ -45,6 +45,44 @@ signals/insider  signals/llm      mcp_server (agenti: propose_signal)
 | Persistenza | SQLAlchemy (SQLite di default) | Zero infrastruttura per partire; Postgres quando serve |
 | Audit | Catena SHA-256 | Ogni modifica a posteriori è rilevabile |
 
+## Qualità del segnale insider
+
+Non ogni acquisto con codice "P" è una scelta discrezionale sul mercato. Il parser legge le note a
+piè di pagina **di ciascuna transazione** (non quelle sulle partecipazioni dopo l'operazione) e
+le classifica:
+
+| Nota | Esempi reali | Effetto |
+|---|---|---|
+| Piano | ESPP, reinvestimento dei dividendi, 401(k), piani di incentivo, piano 10b5-1 dichiarato solo in nota | Esclusa dal cluster |
+| Offerta | IPO, offerta sottoscritta, collocamento privato | Esclusa |
+| Prezzo convertito | prezzo tradotto da TWD, EUR, ARS (emittenti esteri, che dal 2026 depositano i Form 4) | Esclusa |
+
+Le stesse regole valgono per i dati del feed e per gli archivi trimestrali (colonne `*_FN`), così
+ricerca e produzione restano identiche. Sui 30 giorni fino al 30/11/2026 il filtro ha marcato 277
+acquisti su 2.520.
+
+Un cluster viene proposto solo se è **fresco**: il suo filing qualificante più recente ha al
+massimo una seduta NYSE chiusa. È ciò che fa lo studio (valutazione ogni giorno alla chiusura,
+entrata all'apertura successiva); senza questa regola la prima esecuzione dopo un fermo
+proporrebbe cluster vecchi di settimane. Un titolo già proposto non torna per 30 giorni.
+
+## Capitale e dati di mercato
+
+- `capital_cap` (1.000 USD) limita il capitale su cui si calcolano dimensione, peso della posizione
+  ed esposizione: il conto paper IBKR, che parte da 1.000.000 USD, opera come il conto reale
+  previsto. Drawdown e perdita giornaliera restano misurati sull'equity del conto.
+- Le quotazioni IBKR ritardate (senza abbonamento in tempo reale) sono datate 15 minuti indietro:
+  il controllo di freschezza blocca le entrate invece di operare su prezzi vecchi. Le uscite non
+  dipendono dai dati e restano sempre consentite.
+- Dopo un'installazione nuova o un fermo, il ciclo recupera un giorno di Form 4 per volta (fino a
+  35 giorni) come ultima fase, senza mai ritardare ordini e uscite.
+
+## Esecuzione
+
+`docker-compose.yml` avvia due container: IB Gateway (immagine gnzsnz con login automatico,
+versione e digest fissati) e `trader run`. L'API di IB Gateway è raggiungibile solo dentro la
+rete Docker; le credenziali IBKR non entrano nel container del sistema; i dati restano in `./var`.
+
 ## Controlli del motore di rischio
 
 Entrate (tutti obbligatori): kill switch spento · equity positiva · drawdown massimo (oltre la
@@ -52,7 +90,8 @@ soglia attiva il kill switch) · perdita giornaliera · restricted list · white
 solo ordini limite · passo di quantità · quotazione disponibile e recente · quotazione a due lati ·
 spread massimo · prezzo minimo · deviazione del limite dal prezzo di riferimento · controvalore
 minimo · incidenza commissioni · contante regolato · peso massimo della posizione · esposizione
-lorda · numero di posizioni · liquidità (quota del controvalore medio giornaliero).
+lorda (peso ed esposizione misurati su min(equity, capital_cap)) · numero di posizioni · liquidità
+(quota del controvalore medio giornaliero).
 
 Uscite: quantità non superiore a quella detenuta (niente scoperto) e controllo del prezzo limite
 solo se esiste una quotazione recente. Le uscite non vengono mai bloccate da kill switch, limiti di

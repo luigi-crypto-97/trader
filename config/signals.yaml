@@ -1,0 +1,22 @@
+# Parametri dei segnali usati in produzione (src/trader/signals/).
+# Ogni modifica va fatta PRIMA di guardare i dati su cui verrà valutata.
+#
+# Cluster di acquisti insider: ipotesi dichiarata il 25/11/2026 in docs/research/fase2-holdout.md,
+# da verificare solo su dati successivi a quella data (forward test, `trader research forward`):
+# variante C (2+ insider, almeno 500.000 USD), orizzonte 60 sedute, stop solo catastrofico al 25%.
+# Criterio: extra-rendimento medio positivo contro IWM con t mensile >= 2 dopo almeno 6 mesi.
+insider_cluster:
+  lookback_days: 30
+  min_insiders: 2
+  min_total_value: 500000
+  min_insider_value: 10000
+  min_purchase_price: 5
+  exclude_10b5_1: true
+  require_officer_or_director: true
+  exclude_plan_purchases: true       # ESPP, reinvestimento dividendi, 401(k), piani di incentivo
+  exclude_offering_purchases: true   # IPO, offerte sottoscritte, collocamenti privati
+  exclude_converted_prices: true     # prezzi convertiti da altre valute (emittenti esteri)
+  max_stale_sessions: 1              # il filing più recente del cluster ha al massimo 1 seduta chiusa
+  cooldown_days: 30                  # un titolo non viene riproposto per 30 giorni
+  horizon_sessions: 60               # uscita a tempo nella 60a seduta dopo l'entrata
+  stop_loss_pct: 0.25                # stop solo catastrofico

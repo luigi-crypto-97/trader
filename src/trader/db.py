@@ -22,6 +22,8 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    false,
+    inspect,
     select,
 )
 from sqlalchemy.engine.interfaces import Dialect
@@ -111,6 +113,12 @@ class InsiderTransactionRow(Base):
     is_10b5_1: Mapped[bool] = mapped_column(Boolean, default=False)
     accepted_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     ingested_at: Mapped[datetime] = mapped_column(UTCDateTime)
+    # From the footnotes attached to the transaction (see data/edgar/form4.py). Rows stored before
+    # footnotes were read have footnotes_parsed=False; `trader ingest refresh-flags` fills them.
+    plan_purchase: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    offering_purchase: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    converted_price: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    footnotes_parsed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
 
 class FilingTextRow(Base):
@@ -245,7 +253,44 @@ def make_engine(url: str) -> Engine:
             cur.close()
 
     Base.metadata.create_all(engine)
+    add_missing_columns(engine)
     return engine
+
+
+def add_missing_columns(engine: Engine) -> list[str]:
+    """Forward-only schema migration: add model columns that an existing table lacks.
+
+    Only additive changes are handled (new columns with a server default, or nullable ones);
+    anything else must be migrated by hand. Returns the columns added, as ``table.column``."""
+    insp = inspect(engine)
+    prep = engine.dialect.identifier_preparer
+    added: list[str] = []
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = f"ALTER TABLE {prep.quote(table.name)} ADD COLUMN {prep.quote(col.name)} "
+                ddl += col.type.compile(dialect=engine.dialect)
+                default = col.server_default
+                if default is not None:
+                    arg = getattr(default, "arg", None)
+                    if arg is None:
+                        raise RuntimeError(f"unsupported server default on {table.name}.{col.name}")
+                    rendered = arg if isinstance(arg, str) else str(arg.compile(dialect=engine.dialect))
+                    ddl += f" DEFAULT {rendered}"
+                    if not col.nullable:
+                        ddl += " NOT NULL"
+                elif not col.nullable:
+                    raise RuntimeError(
+                        f"cannot add NOT NULL column {table.name}.{col.name} without a default"
+                    )
+                conn.exec_driver_sql(ddl)
+                added.append(f"{table.name}.{col.name}")
+    return added
 
 
 class Database:

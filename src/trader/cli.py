@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -153,12 +154,66 @@ def doctor() -> None:
     checks["llm"] = (
         f"attivo ({s.llm_triage_model} -> {s.llm_analysis_model})" if s.llm_enabled else "disattivo"
     )
+    if s.llm_enabled and not os.environ.get("ANTHROPIC_API_KEY"):
+        checks["llm"] = "ERRORE: TRADER_LLM_ENABLED=true ma manca ANTHROPIC_API_KEY"
+    checks["massive_prices"] = (
+        "ok"
+        if os.environ.get("TRADER_MASSIVE_API_KEY")
+        else "chiave assente: `trader research forward` non aggiorna i prezzi"
+    )
+    try:
+        from trader.signals.insider import load_params
+
+        p = load_params(s.signals_config_path)
+        checks["signal_insider"] = (
+            f"{p.min_insiders}+ insider, >= {p.min_total_value} USD, orizzonte "
+            f"{p.horizon_sessions or p.horizon_days} {'sedute' if p.horizon_sessions else 'giorni'}, "
+            f"stop {p.stop_loss_pct * 100}%"
+        )
+        if limits.capital_cap is not None:
+            checks["capital_cap"] = f"{limits.capital_cap} USD (dimensionamento su min(equity, tetto))"
+    except Exception as exc:
+        checks["signal_insider"] = f"ERRORE: {exc}"
+    try:
+        from sqlalchemy import func, select
+
+        from trader.db import Database, InsiderTransactionRow
+
+        with Database(s.db_url).session() as sess:
+            missing = sess.scalar(
+                select(func.count())
+                .select_from(InsiderTransactionRow)
+                .where(InsiderTransactionRow.code == "P", InsiderTransactionRow.footnotes_parsed.is_(False))
+            )
+        checks["insider_footnotes"] = (
+            "ok" if not missing else f"{missing} acquisti senza note: esegui `trader ingest refresh-flags`"
+        )
+    except Exception as exc:
+        checks["insider_footnotes"] = f"ERRORE: {exc}"
     if s.broker == "ibkr":
         try:
-            rt = build_runtime(s)
-            acct = rt.broker.account()
-            checks["ibkr_connection"] = f"ok, equity {acct.equity} USD"
-            rt.close()
+            # Separate client id: doctor may run while `trader run` holds the main connection.
+            rt = build_runtime(s.model_copy(update={"ibkr_client_id": s.ibkr_client_id + 1}))
+            try:
+                acct = rt.broker.account()
+                checks["ibkr_connection"] = f"ok, equity {acct.equity} USD"
+                if limits.capital_cap is not None and acct.equity > limits.capital_cap:
+                    checks["ibkr_connection"] += f" (il sistema ne usa {limits.capital_cap}: capital_cap)"
+                q = rt.broker.quote("SPY")
+                if q is None:
+                    checks["market_data"] = (
+                        "ERRORE: nessuna quotazione per SPY (abbonamento dati o mercato chiuso)"
+                    )
+                else:
+                    age = (datetime.now(UTC) - q.ts).total_seconds()
+                    checks["market_data"] = (
+                        f"ok, SPY {q.bid}/{q.ask}"
+                        if age <= 300
+                        else f"ATTENZIONE: SPY vecchia di {int(age // 60)} minuti (dati ritardati o "
+                        "mercato chiuso): le entrate vengono respinte finché i dati non sono in tempo reale"
+                    )
+            finally:
+                rt.close()
         except Exception as exc:
             checks["ibkr_connection"] = f"ERRORE: {exc}"
     _out(checks)
@@ -201,6 +256,31 @@ def ingest_day(day: Annotated[str, typer.Argument(help="YYYY-MM-DD")]) -> None:
         _out(rt.ingest(day=date.fromisoformat(day)))
     finally:
         rt.close()
+
+
+@ingest_app.command("refresh-flags")
+def ingest_refresh_flags(
+    days: Annotated[int, typer.Option(help="Solo acquisti accettati negli ultimi N giorni (0 = tutti)")] = 45,
+    research: Annotated[bool, typer.Option("--research", help="Usa il database di ricerca")] = False,
+    workers: Annotated[int, typer.Option(help="Download in parallelo (il limite SEC resta 8/s)")] = 6,
+) -> None:
+    """Rilegge dai Form 4 originali le note degli acquisti salvati prima del filtro su piani per
+    dipendenti, IPO/collocamenti e prezzi in valuta estera. Si può rilanciare: riprende da dove era."""
+    from datetime import timedelta
+
+    from trader.data.edgar.client import EdgarClient
+    from trader.data.edgar.ingest import EdgarIngestor
+    from trader.db import Database
+
+    _setup_logging()
+    s = Settings()
+    if not s.sec_user_agent:
+        raise typer.BadParameter("imposta TRADER_SEC_USER_AGENT")
+    db = Database(s.research_db_url if research else s.db_url)
+    since = datetime.now(UTC) - timedelta(days=days) if days > 0 else None
+    ing = EdgarIngestor(EdgarClient(s.sec_user_agent, max_rps=8.0), db, workers=max(1, workers))
+    report = ing.refresh_flags(since=since)
+    _out({k: v for k, v in report.__dict__.items() if k != "errors"} | {"errors": report.errors[:20]})
 
 
 # ------------------------------------------------------------------- signals
@@ -293,6 +373,27 @@ def reject(signal_id: str, note: str = "") -> None:
 # --------------------------------------------------------------------- cycle
 TELEGRAM_BUDGET = 30.0  # seconds of Telegram command handling before the trading cycle
 MIN_INTERVAL = 60  # seconds: leaves room for the Telegram budget and optional work
+START_RETRY_SECONDS = 30
+
+
+def _start_runtime(sleep: Any = time.sleep, build: Any = None) -> Runtime:
+    """Build the runtime, waiting for the broker: right after boot IB Gateway needs a minute or two
+    to log in, and a crash loop would only fill the logs. Configuration errors are not retried."""
+    build = build or _rt
+    while True:
+        try:
+            return build()  # type: ignore[no-any-return]
+        except (ValueError, typer.BadParameter):
+            raise
+        except Exception as exc:
+            log.warning(
+                "broker non raggiungibile (%s): riprovo tra %ss (IB Gateway in avvio o login in corso?)",
+                type(exc).__name__,
+                START_RETRY_SECONDS,
+            )
+            sleep(START_RETRY_SECONDS)
+
+
 POLL_GUARD = 20.0  # seconds: no between-cycle Telegram polling closer than this to the next cycle
 
 
@@ -327,6 +428,8 @@ def _one_cycle(rt: Runtime, *, ingest: bool, generate: bool, deadline: float | N
             "ingest",
             lambda: {k: v for k, v in rt.ingest(latest=True, deadline=deadline).items() if k != "errors"},
         )
+        # Last: fills the 30-day window after a fresh install or downtime, with whatever time is left.
+        optional("backfill", lambda: rt.backfill_lookback_once(deadline=deadline))
     if generate:
         optional("new_signals", lambda: sum(1 for _, new in rt.generate_signals(deadline=deadline) if new))
     return out
@@ -352,7 +455,7 @@ def run(
     if interval < MIN_INTERVAL or poll < 1 or poll >= interval:
         raise typer.BadParameter(f"serve interval >= {MIN_INTERVAL}s e 1 <= poll < interval")
     _setup_logging()
-    rt = _rt()
+    rt = _start_runtime()
     typer.echo(f"Avvio: broker={rt.broker.name}, approvazione={rt.settings.approval_mode}, ciclo={interval}s")
     next_cycle = 0.0
     alerts = FailureAlerts()
@@ -465,10 +568,11 @@ def backtest(
     benchmark: str = "SPY",
 ) -> None:
     """Backtest del segnale cluster insider sui dati già acquisiti, prezzi da CSV."""
+    from dataclasses import replace
     from datetime import timedelta
 
     from trader.backtest.engine import Backtester, load_csv_dir, replay_signals
-    from trader.signals.insider import find_insider_clusters
+    from trader.signals.insider import find_insider_clusters, load_params
 
     rt = _rt()
     try:
@@ -476,7 +580,9 @@ def backtest(
         days = [
             s + timedelta(days=i) for i in range((e - s).days + 1) if (s + timedelta(days=i)).weekday() < 5
         ]
-        timed = replay_signals(lambda now: find_insider_clusters(rt.db, now), days)
+        # Same parameters as production; the per-ticker cooldown is the backtester's job here.
+        params = replace(load_params(rt.settings.signals_config_path), cooldown_days=0)
+        timed = replay_signals(lambda now: find_insider_clusters(rt.db, now, params), days)
         bt = Backtester(
             load_csv_dir(prices), limits=rt.limits, initial_cash=Decimal(cash), benchmark=benchmark
         )
@@ -537,7 +643,98 @@ def data_insider_history(quarters: Annotated[list[str], typer.Argument(help="es.
         _out(report.__dict__)
 
 
+@data_app.command("insider-flags")
+def data_insider_flags(quarters: Annotated[list[str], typer.Argument(help="es. 2025q1 2025q2")]) -> None:
+    """Completa le note (piani, IPO, valute) degli acquisti già caricati dagli archivi trimestrali."""
+    from trader.data.edgar.client import EdgarClient
+    from trader.data.edgar.datasets import download_quarter, refresh_quarter_flags
+    from trader.db import Database
+
+    _setup_logging()
+    s = Settings()
+    if not s.sec_user_agent:
+        raise typer.BadParameter("imposta TRADER_SEC_USER_AGENT")
+    client = EdgarClient(s.sec_user_agent)
+    db = Database(s.research_db_url)
+    for q in quarters:
+        updated, flagged = refresh_quarter_flags(db, download_quarter(client, q.lower(), s.form345_cache_dir))
+        _out({"quarter": q, "updated": updated, "flagged": flagged})
+
+
+def _update_prices(s: Settings, until: date) -> None:
+    """Bring the Massive price cache up to ``until`` (free plan: previous day, 5 calls/minute)."""
+    from datetime import timedelta
+
+    from trader.data.prices import MassiveClient, PriceCache, PriceDataError, backfill
+
+    cache = PriceCache(s.massive_cache_dir)
+    days = cache.days()
+    start = days[-1] + timedelta(days=1) if days else until - timedelta(days=120)
+    if start > until:
+        return
+    try:
+        client = MassiveClient()
+        first = days[0] if days else start
+        cache.write_splits(client.splits(first, until + timedelta(days=1)), first, until + timedelta(days=1))
+        backfill(client, cache, start, until, on_progress=lambda d, k: typer.echo(f"prezzi {d}: {k} titoli"))
+    except PriceDataError as exc:  # e.g. the free plan does not serve the latest day yet
+        typer.echo(f"prezzi non aggiornati ({exc}): uso quelli già in cache")
+
+
 # ------------------------------------------------------------------ research
+@research_app.command("forward")
+def research_forward(
+    start: Annotated[
+        str, typer.Option(help="Primo giorno di dati nuovi (dopo la dichiarazione)")
+    ] = "2026-11-26",
+    horizon: int = 60,
+    benchmark: str = "IWM",
+    update_prices: Annotated[bool, typer.Option(help="Aggiorna prima i prezzi Massive")] = True,
+    out: Path = Path("var/research/forward-insider.md"),
+    json_out: Path = Path("var/research/forward-insider.json"),
+) -> None:
+    """Forward test dell'ipotesi dichiarata il 25/11/2026 sui segnali proposti dal sistema.
+
+    Il report va in var/research/ (cartella condivisa con il container Docker) e a video."""
+    from datetime import timedelta
+
+    from sqlalchemy import select
+
+    from trader.backtest.engine import TimedSignal
+    from trader.data.prices import PriceCache
+    from trader.db import Database, SignalRow
+    from trader.pipeline import TradingSystem
+    from trader.research.forward import ForwardConfig, evaluate_forward, render_forward_markdown
+    from trader.signals.insider import SOURCE
+
+    _setup_logging()
+    s = Settings()
+    today = datetime.now(UTC).date()
+    if update_prices:
+        _update_prices(s, today - timedelta(days=1))
+    db = Database(s.db_url)
+    with db.session() as sess:
+        rows = list(
+            sess.scalars(select(SignalRow).where(SignalRow.source == SOURCE).order_by(SignalRow.created_at))
+        )
+    timed = [TimedSignal(TradingSystem._row_to_signal(r), r.created_at) for r in rows]
+    cache = PriceCache(s.massive_cache_dir)
+    tickers = {t.signal.ticker for t in timed} | {benchmark}
+    prices = cache.load(tickers)
+    if benchmark not in prices:
+        raise typer.BadParameter(f"prezzi del benchmark {benchmark} assenti: esegui `trader data prices`")
+    cal = sorted(prices[benchmark])
+    cfg = ForwardConfig(start=date.fromisoformat(start), end=cal[-1], horizon=horizon, benchmark=benchmark)
+    result = evaluate_forward(timed, prices, cfg, cache.read_splits(cal[0], cal[-1]))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    json_out.parent.mkdir(parents=True, exist_ok=True)
+    json_out.write_text(json.dumps(result, indent=2, default=str), encoding="utf-8")
+    report = render_forward_markdown(result)
+    out.write_text(report, encoding="utf-8")
+    typer.echo(report)
+    typer.echo(f"report salvato in {out}")
+
+
 @research_app.command("insider")
 def research_insider(
     start: str,

@@ -319,3 +319,31 @@ def test_summary_never_names_the_private_rule(make_quote, make_account, now) -> 
     lim = RiskLimits(restricted=["ACME"])
     d = engine(lim).evaluate(buy(), quote=make_quote(), account=make_account(), state=CLEAN, now=now)
     assert not d.approved and "restricted" not in d.summary() and "private rule" in d.summary()
+
+
+def test_capital_cap_sizes_like_the_planned_account(make_quote, make_account, now) -> None:  # type: ignore[no-untyped-def]
+    capped = RiskLimits(capital_cap=D("1000"))
+    big = make_account(cash="1000000")
+    plan = plan_entry(signal(), make_quote(), big, capped, IbkrTieredUS())
+    assert isinstance(plan, EntryPlan)
+    assert plan.notional <= D("1000") * capped.max_position_pct
+    uncapped = plan_entry(signal(), make_quote(), big, RiskLimits(), IbkrTieredUS())
+    assert isinstance(uncapped, EntryPlan) and uncapped.notional > D("10000")
+    # Position and exposure limits are measured against the cap, not the paper account's equity.
+    order = buy(qty="4", limit="50.15")  # ~200 USD: 20% of the cap, 0.02% of the equity
+    d = engine(capped).evaluate(order, quote=make_quote(), account=big, state=CLEAN, now=now)
+    assert "max_position" in failed(d)
+    assert any("capital cap" in c.detail for c in d.checks if c.name == "max_position")
+    ok = engine(RiskLimits()).evaluate(order, quote=make_quote(), account=big, state=CLEAN, now=now)
+    assert "max_position" not in failed(ok)
+    with pytest.raises(ValueError):
+        RiskLimits(capital_cap=D("0"))
+
+
+def test_repository_risk_config_supports_the_wide_stop() -> None:
+    from trader.config import Settings
+
+    limits = load_risk_limits(Settings().risk_config_path)
+    assert limits.capital_cap == D("1000") and limits.max_stop_loss_pct >= D("0.25")
+    # A 25% stop on a 1,000 USD account still produces an order above the minimum order value.
+    assert D("1000") * limits.risk_per_trade_pct * D("0.5") / D("0.25") >= limits.min_order_value

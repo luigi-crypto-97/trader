@@ -78,9 +78,9 @@ def plan_entry(
     if per_share_risk <= 0:
         return SizingRejection("stop price not below entry price")
 
-    equity = account.equity
-    if equity <= 0:
+    if account.equity <= 0:
         return SizingRejection("non-positive equity")
+    equity = limits.sizing_equity(account.equity)
 
     span = Decimal("1") - limits.min_conviction
     scaled = (signal.conviction - limits.min_conviction) / span if span > 0 else Decimal("1")

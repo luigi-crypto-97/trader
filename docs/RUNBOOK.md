@@ -1,60 +1,108 @@
 # Runbook operativo
 
-## 1. Prerequisiti
+Stato attuale: **fase 3 (paper trading)**. Il sistema gira su un conto paper IBKR, propone gli
+ordini su Telegram e invia solo quelli che approvi. Intanto raccoglie il forward test
+dell'ipotesi dichiarata il 25/11/2026: nessun denaro reale finché il criterio non è superato
+(vedi [ROADMAP.md](ROADMAP.md)).
 
-- Python 3.12+ e [uv](https://docs.astral.sh/uv/).
-- `uv sync --all-extras` (installa anche `ib_async` per IBKR).
-- `.env` creato da `.env.example`; `config/restricted_list.txt` creato dall'esempio.
-- `TRADER_SEC_USER_AGENT` con nome e contatto: la SEC lo richiede per l'accesso automatico
-  (limite di 10 richieste/secondo; il client si ferma a 5).
+## 1. Cosa devi fare tu (una volta sola)
 
-## 2. Interactive Brokers (fase paper)
+Sono i passaggi che richiedono i tuoi dati, i tuoi account o una tua decisione. Tutto il resto è
+automatico.
 
-1. Conto IBKR Ireland, IBKR Pro con tariffa **Tiered**, tipo **cash**, azioni frazionarie attive,
-   stato dati **non professional**, W-8BEN compilato. Conversione EUR→USD una tantum.
-2. Installa **IB Gateway** (stabile) sulla macchina che esegue il sistema; accedi con
-   l'utente **paper**.
-3. In IB Gateway: *Configure → Settings → API*: abilita le API socket, porta **4002** (paper),
-   accetta solo connessioni da 127.0.0.1, disattiva *Read-Only API* solo quando sei pronto a
-   inviare ordini paper.
-4. `.env`: `TRADER_BROKER=ibkr`, `TRADER_IBKR_PORT=4002`, `TRADER_IBKR_ACCOUNT=<DU...>`.
-5. `uv run trader doctor` deve mostrare `ibkr_connection: ok`.
-6. Dati di mercato: senza abbonamento usa `TRADER_IBKR_MARKET_DATA_TYPE=3` (ritardati). Con dati
-   ritardati il controllo di freschezza (15 minuti) potrebbe respingere le entrate: è voluto.
-7. IB Gateway richiede un nuovo login periodico con autenticazione a due fattori (indicativamente
-   settimanale): pianificalo.
+| # | Passaggio | Dove | Tempo |
+|---|---|---|---|
+| 1 | Scegliere il computer sempre acceso che esegue il sistema (consigliato un piccolo server Linux; va bene anche un Mac o un PC con Docker) e installare **Docker** | — | 15 min |
+| 2 | Aprire il **conto paper** IBKR e annotare username e password del paper | Client Portal → Settings → Paper Trading Account | 5 min |
+| 3 | Reimpostare il saldo paper a **1.000 USD** (consigliato: il dimensionamento usa comunque al massimo 1.000 USD grazie a `capital_cap`, ma drawdown e perdita giornaliera si misurano sul saldo del conto) | Client Portal → Settings → Paper Trading Account Reset | 2 min |
+| 4 | **Dati di mercato in tempo reale**: abbonare il conto reale ai dati USA non professionali (NYSE, Nasdaq, NYSE American in streaming, circa 4,50 USD/mese: verificare il prezzo) e attivare la **condivisione dei dati con il conto paper** | Client Portal → Settings → Market Data Subscriptions; Paper Trading Account → Share real-time market data | 10 min |
+| 5 | Creare il **bot Telegram** con @BotFather (comando `/newbot`) e copiare il token | Telegram | 3 min |
+| 6 | Creare la chiave gratuita **Massive** (prezzi per il forward test) | massive.com → Dashboard → API Keys | 3 min |
+| 7 | Eseguire la configurazione guidata e rispondere alle domande | `./scripts/setup.sh` | 5 min |
 
-Il passaggio al conto reale cambia solo porta (4001) e account, dopo aver superato i criteri
-della fase 3 in [ROADMAP.md](ROADMAP.md).
+Senza il punto 4 il sistema funziona ma con quotazioni ritardate di 15 minuti: le riconosce e
+**non apre posizioni** (le uscite restano sempre consentite). Il forward test, che non dipende
+dagli ordini, prosegue comunque.
 
-## 3. Telegram (approvazione da telefono)
+Facoltativo: chiave API Anthropic per l'analisi degli 8-K con Claude (lo script la chiede).
 
-1. Crea il bot con @BotFather e copia il token in `TRADER_TELEGRAM_BOT_TOKEN`.
-2. Scrivi un messaggio al bot, poi ricava il tuo `chat_id` con
-   `https://api.telegram.org/bot<TOKEN>/getUpdates` (campo `message.chat.id`) e impostalo in
-   `TRADER_TELEGRAM_CHAT_ID`.
-3. Comandi: `/status`, `/pending`, `/kill`. I pulsanti Approva/Rifiuta arrivano con ogni segnale.
-   Il bot risponde solo alla tua chat.
-
-## 4. Esecuzione continua
+## 2. Installazione
 
 ```bash
-uv run trader run --interval 300
+git clone -b feat/foundation https://github.com/luigi-crypto-97/trader.git && cd trader
 ```
 
-Ogni ciclo: comandi Telegram → acquisizione EDGAR (feed intraday + indice del giorno precedente
-una volta al giorno) → generazione segnali → revisione e rischio → esecuzione degli approvati →
-uscite → sincronizzazione dei fill. Su un server usa un servizio systemd con `Restart=on-failure`
-e lo stesso utente che esegue IB Gateway.
+```bash
+./scripts/setup.sh
+```
 
-## 5. Analisi LLM degli 8-K (facoltativa)
+Lo script chiede le credenziali, ricava da solo l'id della chat Telegram (basta inviare `/start`
+al bot), scrive `.env` con permessi 600, avvia i due container e mostra la diagnostica.
+Risultato atteso in `doctor`: `ibkr_connection: ok`, `market_data: ok`, `telegram: ok`.
 
-`.env`: `TRADER_LLM_ENABLED=true` e `ANTHROPIC_API_KEY`. Lo smistamento usa
+Su Windows esegui lo script dentro WSL2. Se IBKR chiede la conferma a due fattori, approvala
+dall'app IBKR Mobile: IB Gateway la richiede al login e, per il conto reale, circa una volta a
+settimana.
+
+## 3. Uso quotidiano
+
+Il sistema gira da solo (`docker compose` lo riavvia anche dopo un riavvio del computer). Ogni
+5 minuti: comandi Telegram → filing SEC (feed intraday e indice del giorno precedente) →
+segnali → dimensionamento e rischio → ordini approvati → uscite → fill.
+
+Su Telegram ricevi ogni segnale con titolo, quantità, prezzo limite, stop, tesi e link ai
+filing, con i pulsanti **Approva** e **Rifiuta**. La richiesta scade dopo 4 ore. Comandi:
+`/status`, `/pending`, `/kill`.
+
+Comandi utili (dalla cartella del progetto):
+
+| Cosa | Comando |
+|---|---|
+| Log in tempo reale | `docker compose logs -f trader` |
+| Diagnostica | `docker compose run --rm --no-deps trader doctor` |
+| Stato del conto | `docker compose run --rm --no-deps trader status` |
+| Segnali in attesa | `docker compose run --rm --no-deps trader signals list --status PENDING_APPROVAL` |
+| Fermare / riavviare | `docker compose stop` / `docker compose up -d` |
+| Aggiornare il codice | `git pull && docker compose up -d --build` |
+
+## 4. Forward test (una volta al mese)
+
+```bash
+docker compose run --rm --no-deps trader research forward
+```
+
+Aggiorna i prezzi, misura l'extra-rendimento a 60 sedute contro IWM dei segnali proposti dal
+sistema, mostra il report e lo salva in `var/research/forward-insider.md`. Esiti: `pending` (meno di 6 mesi di eventi
+completi), `passed` o `failed`. Il criterio non va cambiato.
+
+## 5. Emergenze
+
+| Situazione | Azione |
+|---|---|
+| Comportamento anomalo | `/kill` da Telegram oppure `docker compose run --rm --no-deps trader kill on --reason "..."` |
+| Posizione da chiudere a mano | Chiudila in IBKR; al ciclo successivo il piano di uscita viene rimosso |
+| Audit non integro | `trader audit verify` → fermati e indaga prima di riprendere |
+| Ripartenza | `trader kill off --reason "..."` solo dopo aver capito la causa (solo da terminale) |
+| IB Gateway non si collega | `docker compose logs ib-gateway`; con `VNC_SERVER_PASSWORD` impostata puoi vedere la sua schermata con un client VNC su `127.0.0.1:5900` |
+
+## 6. Configurazione
+
+- `config/risk.yaml`: limiti del motore di rischio (tetto di capitale 1.000 USD, rischio per
+  operazione 2%, peso massimo 12%, perdita giornaliera 3%, drawdown 15% con kill switch).
+- `config/signals.yaml`: parametri del segnale insider (ipotesi del 25/11/2026). Ogni modifica
+  va fatta prima di guardare i dati su cui verrà valutata.
+- `config/restricted_list.txt`: titoli che non vuoi mai trattare (privato, escluso da git).
+- `.env`: segreti, creato da `scripts/setup.sh`.
+
+## 7. Analisi LLM degli 8-K (facoltativa)
+
+Con `ANTHROPIC_API_KEY` impostata lo script attiva `TRADER_LLM_ENABLED=true`. Lo smistamento usa
 `claude-haiku-5-5` sulle prime 20.000 battute; l'analisi completa usa `claude-opus-5-5` con
 fallback lato server in caso di rifiuto. I filing oltre 400.000 battute vengono saltati e
-registrati nell'audit, mai troncati. Ogni chiamata registra l'uso di token nell'audit.
+registrati nell'audit, mai troncati. Ogni chiamata registra l'uso di token nell'audit. Il segnale
+LLM non è stato validato: valutalo come un'idea, non come una raccomandazione.
 
-## 6. Agenti Claude Code (lab)
+## 8. Agenti Claude Code (lab)
 
 Apri il repository con Claude Code: il server MCP `trader` (`.mcp.json`) e gli agenti in
 `.claude/agents/` sono pronti. Esempi:
@@ -63,34 +111,26 @@ Apri il repository con Claude Code: il server MCP `trader` (`.mcp.json`) e gli a
 - "usa risk-guardian per rivedere le modifiche correnti"
 - "usa ops-monitor per un controllo dello stato"
 
-## 7. Emergenze
+## 9. Sviluppo e ricerca senza Docker
 
-| Situazione | Azione |
-|---|---|
-| Comportamento anomalo | `/kill` da Telegram oppure `uv run trader kill on --reason "..."` |
-| Posizione da chiudere a mano | Chiudila in IBKR; al ciclo successivo il piano di uscita viene rimosso |
-| Audit non integro | `uv run trader audit verify` → fermati e indaga prima di riprendere |
-| Riavvio | `uv run trader kill off --reason "..."` solo dopo aver capito la causa |
-
-## 8. Ricerca (fase 2)
-
-Prezzi storici da **Massive** (ex Polygon.io), piano gratuito: 5 richieste/minuto, circa 2 anni di
-storico. La chiave va in `TRADER_MASSIVE_API_KEY` nel file `.env` ed è inviata come
-`Authorization: Bearer`; in un ambiente cloud con proxy che inietta la chiave, lasciala vuota.
+Python 3.12+ e [uv](https://docs.astral.sh/uv/): `uv sync --all-extras`, poi `uv run trader ...`.
+`TRADER_SEC_USER_AGENT` con nome e contatto è obbligatorio (la SEC limita a 10 richieste al
+secondo; il client si ferma a 5, 8 per i comandi di massa).
 
 ```bash
 uv run trader data insider-history 2024q4 2025q1 2025q2 2025q3 2025q4 2026q1   # archivi SEC Form 4
-uv run trader data prices 2024-12-02 2026-11-24                                  # prezzi giornalieri
-uv run trader research insider 2024-12-02 2026-03-31 --split 2025-08-01          # studio + report
+uv run trader data insider-flags 2024q4 2025q1 2025q2 2025q3 2025q4 2026q1     # note sugli acquisti
+uv run trader ingest refresh-flags --research --days 0                         # note per i dati del feed
+uv run trader data prices 2024-12-02 2026-11-24                                # prezzi giornalieri
+uv run trader research insider 2024-12-02 2026-03-31 --split 2025-08-01        # studio + report
 ```
 
-I dati di ricerca stanno in `var/research.sqlite` e `var/cache/` (esclusi da git); il report va in
-`docs/research/`. Il protocollo (varianti, split, criterio di scelta) è fissato nel codice prima di
-vedere i risultati: non aggiungere varianti dopo averli visti.
+Prezzi da **Massive** (ex Polygon.io), piano gratuito: 5 richieste al minuto, circa 2 anni di
+storico, chiave in `TRADER_MASSIVE_API_KEY`. I dati di ricerca stanno in `var/` (escluso da git).
 
-## 9. Fisco (bozza)
+## 10. Fisco (bozza)
 
-`uv run trader tax 2026` produce plusvalenze e minusvalenze in euro (cambio BCE del giorno,
-costo medio ponderato, commissioni incluse) e una stima IVAFE con i periodi di detenzione per il
-quadro RW. Da verificare con il commercialista. Non gestisce: riporto delle minusvalenze degli
-anni precedenti, dividendi (quadro RM), operazioni societarie.
+`trader tax 2026` produce plusvalenze e minusvalenze in euro (cambio BCE del giorno, costo medio
+ponderato, commissioni incluse) e una stima IVAFE con i periodi di detenzione per il quadro RW.
+Da verificare con il commercialista. Non gestisce: riporto delle minusvalenze degli anni
+precedenti, dividendi (quadro RM), operazioni societarie.

@@ -10,6 +10,10 @@ so the stored time is never earlier than the real acceptance and backtests act a
 session late. Residual risk: filing-date adjustments granted by the SEC (Rule 13(b)) or hardship
 exemptions can, rarely, date a filing before its public dissemination.
 Filings already stored from the live EDGAR feed (exact acceptance time) are left untouched.
+
+Footnotes (FOOTNOTES.tsv) are matched to each transaction through its ``*_FN`` columns and
+classified like the live parser does (plan purchases, offerings, converted prices); footnotes on
+holdings columns are ignored, as in ``form4.py``.
 """
 
 from __future__ import annotations
@@ -25,10 +29,11 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from sqlalchemy import insert, select
+from sqlalchemy import bindparam, insert, select, update
 
 from trader.broker.base import NEW_YORK
 from trader.data.edgar.client import WWW, EdgarClient
+from trader.data.edgar.form4 import FootnoteFlags, classify_footnotes
 from trader.db import Database, FilingRow, InsiderTransactionRow
 from trader.domain import normalize_ticker
 
@@ -38,6 +43,16 @@ DATASET_URL = WWW + "/files/structureddata/data/insider-transactions-data-sets/{
 _QUARTER = re.compile(r"^\d{4}q[1-4]$")
 _TICKER = re.compile(r"^[A-Z]{1,6}(-[A-Z])?$")
 _TRUE = {"1", "true"}
+_FOOTNOTE_ID = re.compile(r"F\d+")
+# Footnote columns that describe holdings after the transaction, not the transaction itself.
+_HOLDING_FN = frozenset(
+    {
+        "SHRS_OWND_FOLWNG_TRANS_FN",
+        "VALU_OWND_FOLWNG_TRANS_FN",
+        "DIRECT_INDIRECT_OWNERSHIP_FN",
+        "NATURE_OF_OWNERSHIP_FN",
+    }
+)
 
 csv.field_size_limit(1 << 30)
 
@@ -100,6 +115,30 @@ def _rows(zf: zipfile.ZipFile, name: str) -> Iterator[dict[str, str]]:
         yield from csv.DictReader(text, delimiter="\t", quoting=csv.QUOTE_NONE)
 
 
+def _footnotes(zf: zipfile.ZipFile, accessions: set[str]) -> dict[tuple[str, str], str] | None:
+    """(accession, footnote id) -> text, or None when the archive has no footnote table."""
+    if "FOOTNOTES.tsv" not in zf.namelist():
+        return None
+    return {
+        (r["ACCESSION_NUMBER"], r.get("FOOTNOTE_ID", "").strip()): r.get("FOOTNOTE_TXT", "")
+        for r in _rows(zf, "FOOTNOTES.tsv")
+        if r["ACCESSION_NUMBER"] in accessions
+    }
+
+
+def transaction_flags(acc: str, row: dict[str, str], footnotes: dict[tuple[str, str], str]) -> FootnoteFlags:
+    ids: list[str] = []
+    for col, value in row.items():
+        if col and col.endswith("_FN") and col not in _HOLDING_FN and value:
+            ids.extend(_FOOTNOTE_ID.findall(value))
+    return classify_footnotes(footnotes.get((acc, i), "") for i in dict.fromkeys(ids))
+
+
+def _ordered(rows: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Transactions of one filing in a stable order: ``seq`` is the position in this list."""
+    return sorted(rows, key=lambda x: int(x.get("NONDERIV_TRANS_SK") or 0))
+
+
 @dataclass
 class DatasetReport:
     quarter_file: str
@@ -108,6 +147,7 @@ class DatasetReport:
     skipped_no_ticker: int = 0
     filings_stored: int = 0
     transactions_stored: int = 0
+    flagged: int = 0
     notes: list[str] = field(default_factory=list)
 
 
@@ -129,6 +169,9 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
         for r in _rows(zf, "NONDERIV_TRANS.tsv"):
             if r["ACCESSION_NUMBER"] in subs:
                 txs.setdefault(r["ACCESSION_NUMBER"], []).append(r)
+        footnotes = _footnotes(zf, set(subs))
+    if footnotes is None:
+        report.notes.append("no FOOTNOTES.tsv: purchases cannot be screened for plans/offerings")
 
     existing: set[str] = set()
     accessions = list(subs)
@@ -179,11 +222,13 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
         rel = set(primary.get("RPTOWNER_RELATIONSHIP", "").split(","))
         owner_cik = primary.get("RPTOWNERCIK", "").strip()
         plan = sub.get("AFF10B5ONE", "").strip().lower() in _TRUE
-        for seq, t in enumerate(sorted(txs.get(acc, []), key=lambda x: int(x.get("NONDERIV_TRANS_SK") or 0))):
+        for seq, t in enumerate(_ordered(txs.get(acc, []))):
             shares = _dec(t.get("TRANS_SHARES", ""))
             tdate = _parse_date(t.get("TRANS_DATE", ""))
             if shares is None or tdate is None:
                 continue
+            flags = transaction_flags(acc, t, footnotes or {})
+            report.flagged += flags.any
             tx_rows.append(
                 {
                     "accession": acc,
@@ -206,6 +251,10 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
                     "is_10b5_1": plan,
                     "accepted_at": accepted,
                     "ingested_at": now,
+                    "plan_purchase": flags.plan_purchase,
+                    "offering_purchase": flags.offering_purchase,
+                    "converted_price": flags.converted_price,
+                    "footnotes_parsed": footnotes is not None,
                 }
             )
 
@@ -217,3 +266,62 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
     report.filings_stored = len(filing_rows)
     report.transactions_stored = len(tx_rows)
     return report
+
+
+def refresh_quarter_flags(db: Database, zip_path: Path) -> tuple[int, int]:
+    """Fill the footnote flags of purchases loaded before footnotes were read.
+
+    Only open-market purchase rows (code P) still marked ``footnotes_parsed=False`` are touched.
+    Returns (rows updated, rows flagged)."""
+    with db.session() as s:
+        pending = set(
+            s.scalars(
+                select(InsiderTransactionRow.accession)
+                .where(InsiderTransactionRow.code == "P", InsiderTransactionRow.footnotes_parsed.is_(False))
+                .distinct()
+            )
+        )
+    if not pending:
+        return 0, 0
+    with zipfile.ZipFile(zip_path) as zf:
+        txs: dict[str, list[dict[str, str]]] = {}
+        for r in _rows(zf, "NONDERIV_TRANS.tsv"):
+            if r["ACCESSION_NUMBER"] in pending:
+                txs.setdefault(r["ACCESSION_NUMBER"], []).append(r)
+        footnotes = _footnotes(zf, set(txs))
+    if footnotes is None or not txs:
+        return 0, 0
+    updates: list[dict[str, object]] = []
+    flagged = 0
+    for acc, rows in txs.items():
+        for seq, t in enumerate(_ordered(rows)):
+            if t.get("TRANS_CODE", "").strip() != "P":
+                continue
+            flags = transaction_flags(acc, t, footnotes)
+            flagged += flags.any
+            updates.append(
+                {
+                    "acc": acc,
+                    "sq": seq,
+                    "plan_purchase": flags.plan_purchase,
+                    "offering_purchase": flags.offering_purchase,
+                    "converted_price": flags.converted_price,
+                    "footnotes_parsed": True,
+                }
+            )
+    stmt = (
+        update(InsiderTransactionRow)
+        .where(
+            InsiderTransactionRow.accession == bindparam("acc"), InsiderTransactionRow.seq == bindparam("sq")
+        )
+        .values(
+            plan_purchase=bindparam("plan_purchase"),
+            offering_purchase=bindparam("offering_purchase"),
+            converted_price=bindparam("converted_price"),
+            footnotes_parsed=bindparam("footnotes_parsed"),
+        )
+    )
+    with db.session() as s:
+        for i in range(0, len(updates), 5000):
+            s.connection().execute(stmt, updates[i : i + 5000])
+    return len(updates), flagged

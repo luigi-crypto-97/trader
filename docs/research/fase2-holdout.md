@@ -42,3 +42,18 @@ Da testare solo su dati che arriveranno **dopo** oggi (25/11/2026), per non adat
 risultati già visti: segnale C con orizzonte di 60 sedute, stop solo catastrofico (−25%) e
 confronto con un benchmark di pari dimensione (IWM). Criterio: extra-rendimento medio positivo con
 t mensile ≥ 2 dopo almeno 6 mesi di dati nuovi.
+
+## Aggiornamento del 30/11/2026: definizione operativa, prima dei dati nuovi
+
+Al primo avvio del sistema reale sono emersi acquisti con codice "P" che non sono scelte
+discrezionali sul mercato (acquisti tramite piani per dipendenti, in IPO, a prezzi convertiti da
+altre valute) e il rischio di proporre cluster vecchi di settimane. Prima che esistesse qualunque
+evento del forward test, la definizione è stata completata così (`config/signals.yaml`):
+
+- esclusi gli acquisti con note su piani, offerte o prezzi convertiti;
+- cluster proposto solo se il suo filing più recente ha al massimo una seduta chiusa;
+- un titolo non viene riproposto per 30 giorni (come nello studio);
+- uscita a tempo nella 60ª seduta, stop catastrofico al 25%, benchmark IWM.
+
+Il criterio non cambia. Il forward test si esegue con `trader research forward` e usa solo i
+segnali che il sistema propone da questa data in poi.

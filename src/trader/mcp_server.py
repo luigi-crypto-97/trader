@@ -159,12 +159,13 @@ def build_server(lab: Lab | None = None) -> MCPServer:
 
     @server.tool(description="Run the insider-cluster screen as of now (read-only; does not queue anything).")
     def insider_clusters() -> list[dict[str, Any]]:
-        from trader.signals.insider import find_insider_clusters
+        from trader.signals.insider import find_insider_clusters, load_params
 
         limits = lab.settings.risk_limits()
+        params = load_params(lab.settings.signals_config_path)
         return [
             s.model_dump(mode="json")
-            for s in find_insider_clusters(lab.db, lab.now())
+            for s in find_insider_clusters(lab.db, lab.now(), params)
             if not limits.is_restricted(s.ticker)  # private list
         ]
 

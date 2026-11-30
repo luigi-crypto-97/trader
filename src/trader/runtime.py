@@ -24,6 +24,8 @@ log = logging.getLogger(__name__)
 
 SIM_STATE_KEY = "sim_broker"
 DAILY_INGEST_KEY = "edgar_daily_ingest_done"
+BACKFILL_KEY = "edgar_backfill_days_done"
+BACKFILL_DAYS = 35  # covers the 30-day insider lookback with margin
 
 
 @dataclass
@@ -97,6 +99,51 @@ class Runtime:
             self.db.kv_set(DAILY_INGEST_KEY, today.isoformat())
         return result
 
+    def backfill_lookback_once(
+        self, *, days: int = BACKFILL_DAYS, deadline: float | None = None
+    ) -> dict[str, object] | None:
+        """Fill the insider lookback window one EDGAR day at a time (Form 4 only).
+
+        On a fresh installation the database is empty and clusters, which need several purchases
+        over 30 days, would stay invisible for weeks. Each call ingests the newest missing day
+        within ``deadline`` and remembers completed days; yesterday is left to
+        ``ingest_previous_day_once``. Returns None when the window is complete."""
+        from trader.data.edgar.client import EdgarClient
+        from trader.data.edgar.ingest import EdgarIngestor
+
+        if not self.settings.sec_user_agent:
+            return None
+        today = self.clock().date()
+        window = [today - timedelta(days=i) for i in range(2, days + 1)]
+        keep = {d.isoformat() for d in window}
+        done = {d for d in (self.db.kv_get(BACKFILL_KEY) or []) if d in keep}
+        todo = [d for d in window if d.weekday() < 5 and d.isoformat() not in done]
+        if not todo:
+            return None
+        day = todo[0]
+        ing = EdgarIngestor(EdgarClient(self.settings.sec_user_agent), self.db, clock=self.clock, workers=4)
+        report = ing.ingest_day(day, forms={"4"}, deadline=deadline)
+        # A missing index (EDGAR closed that day) counts as complete: nothing will ever appear.
+        if not report.download_errors and not report.deferred:
+            done.add(day.isoformat())
+        self.db.kv_set(BACKFILL_KEY, sorted(done))
+        self.audit.record(
+            "ingest.backfill",
+            {
+                "day": day.isoformat(),
+                "stored": report.stored,
+                "deferred": report.deferred,
+                "left": len(todo) - 1,
+            },
+            ts=self.clock(),
+        )
+        return {
+            "day": day.isoformat(),
+            "stored": report.stored,
+            "deferred": report.deferred,
+            "left": len(todo),
+        }
+
     # ---------------------------------------------------------- signals
     def _record_llm_outcome(self, outcome: AnalysisOutcome) -> None:
         self.audit.record(
@@ -113,10 +160,11 @@ class Runtime:
     def generate_signals(
         self, *, use_llm: bool | None = None, deadline: float | None = None
     ) -> list[tuple[Signal, bool]]:
-        from trader.signals.insider import find_insider_clusters
+        from trader.signals.insider import find_insider_clusters, load_params
 
         now = self.clock()
-        produced: list[Signal] = list(find_insider_clusters(self.db, now))
+        params = load_params(self.settings.signals_config_path)
+        produced: list[Signal] = list(find_insider_clusters(self.db, now, params))
         llm = self.settings.llm_enabled if use_llm is None else use_llm
         if llm:
             from trader.signals.llm import AnthropicJsonCaller, FilingAnalyzer, analyze_recent_8k

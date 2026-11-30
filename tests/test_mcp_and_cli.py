@@ -640,3 +640,57 @@ def test_between_cycle_polling_respects_guard(monkeypatch: pytest.MonkeyPatch) -
     assert polls and all(left >= cli_mod.POLL_GUARD for left, _ in polls)
     gaps = [b - a for a, b in itertools.pairwise(starts)]
     assert all(g <= 60 + 1 for g in gaps), gaps
+
+
+def test_run_waits_for_the_broker_but_not_for_bad_config() -> None:
+    import pytest
+
+    from trader.cli import _start_runtime
+
+    attempts: list[int] = []
+    slept: list[float] = []
+
+    def flaky() -> str:
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise TimeoutError("gateway not ready")
+        return "runtime"
+
+    assert _start_runtime(sleep=slept.append, build=flaky) == "runtime"
+    assert len(attempts) == 3 and len(slept) == 2
+
+    def bad_config() -> str:
+        raise ValueError("approval_mode=auto requires opt-in")
+
+    with pytest.raises(ValueError):
+        _start_runtime(sleep=slept.append, build=bad_config)
+
+
+def test_backfill_fills_the_lookback_one_day_per_call(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date
+
+    from trader.data.edgar.ingest import EdgarIngestor, IngestReport
+    from trader.runtime import build_runtime
+
+    rt = build_runtime(Settings(_env_file=None, sec_user_agent="test-suite research"))  # type: ignore[call-arg]
+    rt.clock = lambda: datetime(2026, 11, 30, 21, tzinfo=UTC)  # Monday
+    calls: list[tuple[date, frozenset[str]]] = []
+    defer = {date(2026, 11, 26)}
+
+    def fake_day(self: EdgarIngestor, day: date, forms: object = None, **_: object) -> IngestReport:
+        calls.append((day, frozenset(forms or ())))  # type: ignore[arg-type]
+        return IngestReport(candidates=10, stored=10, deferred=1 if day in defer else 0)
+
+    monkeypatch.setattr(EdgarIngestor, "ingest_day", fake_day)
+    first = rt.backfill_lookback_once(days=7)
+    assert first is not None and first["day"] == "2026-11-27"  # yesterday is left to the daily ingest
+    assert calls[0][1] == frozenset({"4"})
+    second = rt.backfill_lookback_once(days=7)
+    assert second is not None and second["day"] == "2026-11-26" and second["deferred"] == 1
+    third = rt.backfill_lookback_once(days=7)
+    assert third is not None and third["day"] == "2026-11-26"  # deferred work is retried
+    defer.clear()
+    days = [rt.backfill_lookback_once(days=7) for _ in range(4)]
+    assert [d["day"] for d in days if d] == ["2026-11-26", "2026-11-25", "2026-11-24", "2026-11-23"]
+    assert rt.backfill_lookback_once(days=7) is None  # window complete (weekend skipped)
+    rt.close()

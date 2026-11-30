@@ -24,6 +24,9 @@ class RiskLimits(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    # Capital the system may use. Sizing and exposure limits use min(equity, capital_cap), so a
+    # paper account funded with USD 1,000,000 still trades like the planned account. None = no cap.
+    capital_cap: Decimal | None = None
     # Sizing
     risk_per_trade_pct: Decimal = Decimal("0.01")
     max_position_pct: Decimal = Decimal("0.12")
@@ -100,7 +103,13 @@ class RiskLimits(BaseModel):
             raise ValueError("qty_step must be 1 when fractional shares are disabled")
         if self.max_positions < 1 or self.max_orders_per_day < 1:
             raise ValueError("max_positions and max_orders_per_day must be >= 1")
+        if self.capital_cap is not None and self.capital_cap <= 0:
+            raise ValueError("capital_cap must be positive (or omitted for no cap)")
         return self
+
+    def sizing_equity(self, equity: Decimal) -> Decimal:
+        """Equity used for sizing and exposure limits: the account equity, capped at capital_cap."""
+        return equity if self.capital_cap is None else min(equity, self.capital_cap)
 
     def is_restricted(self, ticker: str) -> bool:
         return normalize_ticker(ticker) in self.restricted
@@ -144,10 +153,14 @@ def load_risk_limits(path: Path, restricted_path: Path | None = None) -> RiskLim
 class Settings(BaseSettings):
     """Environment-driven settings. Secrets live only in the environment / ``.env``."""
 
-    model_config = SettingsConfigDict(env_prefix="TRADER_", env_file=".env", extra="ignore")
+    # Empty variables count as unset (docker-compose passes optional ones as "").
+    model_config = SettingsConfigDict(
+        env_prefix="TRADER_", env_file=".env", extra="ignore", env_ignore_empty=True
+    )
 
     db_url: str = Field(default=f"sqlite:///{PROJECT_ROOT / 'var' / 'trader.sqlite'}")
     risk_config_path: Path = PROJECT_ROOT / "config" / "risk.yaml"
+    signals_config_path: Path = PROJECT_ROOT / "config" / "signals.yaml"
     restricted_list_path: Path = PROJECT_ROOT / "config" / "restricted_list.txt"
 
     broker: Literal["sim", "ibkr"] = "sim"
