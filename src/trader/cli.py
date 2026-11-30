@@ -155,7 +155,10 @@ def doctor() -> None:
         f"attivo ({s.llm_triage_model} -> {s.llm_analysis_model})" if s.llm_enabled else "disattivo"
     )
     if s.llm_enabled and not os.environ.get("ANTHROPIC_API_KEY"):
-        checks["llm"] = "ERRORE: TRADER_LLM_ENABLED=true ma manca ANTHROPIC_API_KEY"
+        checks["llm"] = (
+            "ERRORE: TRADER_LLM_ENABLED=true ma ANTHROPIC_API_KEY non è nell'ambiente del processo "
+            "(con Docker la passa docker-compose; senza Docker va esportata nella shell)"
+        )
     checks["massive_prices"] = (
         "ok"
         if os.environ.get("TRADER_MASSIVE_API_KEY")
@@ -378,14 +381,15 @@ START_RETRY_SECONDS = 30
 
 def _start_runtime(sleep: Any = time.sleep, build: Any = None) -> Runtime:
     """Build the runtime, waiting for the broker: right after boot IB Gateway needs a minute or two
-    to log in, and a crash loop would only fill the logs. Configuration errors are not retried."""
+    to log in, and a crash loop would only fill the logs. Only connection errors are retried;
+    anything else (configuration, files, database) stops the process with its real error."""
+    from trader.broker.base import BrokerError
+
     build = build or _rt
     while True:
         try:
             return build()  # type: ignore[no-any-return]
-        except (ValueError, typer.BadParameter):
-            raise
-        except Exception as exc:
+        except (BrokerError, ConnectionError, TimeoutError) as exc:
             log.warning(
                 "broker non raggiungibile (%s): riprovo tra %ss (IB Gateway in avvio o login in corso?)",
                 type(exc).__name__,
@@ -428,10 +432,11 @@ def _one_cycle(rt: Runtime, *, ingest: bool, generate: bool, deadline: float | N
             "ingest",
             lambda: {k: v for k, v in rt.ingest(latest=True, deadline=deadline).items() if k != "errors"},
         )
-        # Last: fills the 30-day window after a fresh install or downtime, with whatever time is left.
-        optional("backfill", lambda: rt.backfill_lookback_once(deadline=deadline))
     if generate:
         optional("new_signals", lambda: sum(1 for _, new in rt.generate_signals(deadline=deadline) if new))
+    if ingest and rt.settings.sec_user_agent:
+        # Last: fills the 30-day window after a fresh install or downtime, with whatever time is left.
+        optional("backfill", lambda: rt.backfill_lookback_once(deadline=deadline))
     return out
 
 
@@ -685,8 +690,8 @@ def _update_prices(s: Settings, until: date) -> None:
 @research_app.command("forward")
 def research_forward(
     start: Annotated[
-        str, typer.Option(help="Primo giorno di dati nuovi (dopo la dichiarazione)")
-    ] = "2026-11-26",
+        str, typer.Option(help="Primo giorno di segnali (definizione completata il 30/11/2026)")
+    ] = "2026-11-30",
     horizon: int = 60,
     benchmark: str = "IWM",
     update_prices: Annotated[bool, typer.Option(help="Aggiorna prima i prezzi Massive")] = True,
@@ -742,6 +747,9 @@ def research_insider(
     split: Annotated[str, typer.Option(help="Inizio del periodo out-of-sample (YYYY-MM-DD)")],
     out: Path = Path("docs/research/fase2-insider.md"),
     json_out: Path = Path("var/research/fase2-insider.json"),
+    filtered: Annotated[
+        bool, typer.Option(help="Stesse varianti con filtro sulle note e freschezza (verifica di robustezza)")
+    ] = False,
 ) -> None:
     """Studio point-in-time del segnale insider: eventi, extra-rendimento vs SPY, portafoglio da 1.000 USD."""
     from trader.backtest.engine import replay_signals
@@ -755,7 +763,7 @@ def research_insider(
     cfg = StudyConfig(
         start=date.fromisoformat(start), end=date.fromisoformat(end), split=date.fromisoformat(split)
     )
-    variants = default_variants(db)
+    variants = default_variants(db, filtered=filtered)
     cache = PriceCache(s.massive_cache_dir)
     # Trading calendar from the benchmark, then replay every variant once; only the tickers that
     # actually produce signals are loaded (keeps memory small).

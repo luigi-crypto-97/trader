@@ -652,7 +652,14 @@ class TradingSystem:
                 reason = "EXIT_TIME"
             if reason is None:
                 continue
-            if quote is not None and quote.bid is not None and quote.bid > 0:
+            # A limit is set only from a fresh, real-time bid; otherwise sell at market (exits are
+            # never held back by stale or delayed data).
+            fresh = (
+                quote is not None
+                and not quote.delayed
+                and 0 <= (now - quote.ts).total_seconds() <= self.limits.max_quote_age_seconds
+            )
+            if fresh and quote is not None and quote.bid is not None and quote.bid > 0:
                 limit = round_price_down(quote.bid * (1 - 2 * self.limits.limit_offset_pct))
                 order = OrderRequest(ticker=ticker, side=Side.SELL, qty=position.qty, limit_price=limit)
             else:

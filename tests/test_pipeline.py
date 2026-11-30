@@ -606,3 +606,20 @@ def test_pending_sells_boundaries(env) -> None:  # type: ignore[no-untyped-def]
     assert system.risk.evaluate(sell2, quote=None, account=acct, state=ok, now=NOW).approved
     too_much = RiskState(False, 0, None, None, pending_sells={"ACME": D("1.5")})
     assert not system.risk.evaluate(sell2, quote=None, account=acct, state=too_much, now=NOW).approved
+
+
+def test_exit_with_delayed_data_goes_out_at_market(env) -> None:  # type: ignore[no-untyped-def]
+    system, broker, clock, _ = env
+    sig = make_signal()
+    system.submit_signal(sig)
+    system.run_cycle()
+    system.decide(sig.id, approve=True, actor="tester")
+    system.run_cycle()
+    stop = D(system.status()["positions"]["ACME"]["exit_plan"]["stop_price"])
+    clock.advance(minutes=20)
+    delayed = quote("ACME", str(stop - 1), clock()).model_copy(update={"delayed": True})
+    broker.set_quote(delayed)
+    report = system.run_cycle()
+    assert report.exits == 1
+    sells = [o for o in broker.orders.values() if o.request.side is Side.SELL]
+    assert len(sells) == 1 and sells[0].request.order_type is OrderType.MARKET

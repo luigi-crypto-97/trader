@@ -18,7 +18,7 @@ RUN uv sync --frozen --no-dev --extra ibkr --no-install-project
 COPY src ./src
 RUN uv sync --frozen --no-dev --extra ibkr \
     && mkdir -p /app/var /app/config \
-    && chmod 0777 /app/var
+    && chown 1000:1000 /app/var
 
 ENV PATH="/app/.venv/bin:$PATH"
 

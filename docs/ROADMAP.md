@@ -46,3 +46,8 @@ anche se il sistema funziona.
 - Con `capital_cap`, drawdown e perdita giornaliera sono misurati sull'equity del conto: sul conto
   paper da 1.000.000 USD non scattano. Sul conto reale da 1.000 USD coincidono.
 - Il segnale LLM è valido in backtest solo su periodi successivi al cutoff del modello.
+- La password del conto IBKR è passata al container di IB Gateway come variabile d'ambiente
+  (dal file `.env` con permessi 600); il container del sistema non la riceve. Chi ha accesso a
+  Docker su quella macchina può leggerla: usare una macchina dedicata.
+- Lo studio di fase 2 resta riproducibile con i parametri originali; `trader research insider
+  --filtered` ripete la stessa griglia con filtro sulle note e freschezza (solo verifica).

@@ -200,6 +200,11 @@ class RiskEngine:
 
         age = (now - quote.ts).total_seconds()
         c.add("quote_fresh", 0 <= age <= lim.max_quote_age_seconds, f"quote age {int(age)}s")
+        c.add(
+            "realtime_quote",
+            not quote.delayed,
+            "delayed market data: entries need a real-time feed" if quote.delayed else "real-time",
+        )
 
         ref = quote.ref_price
         spread = quote.spread_pct

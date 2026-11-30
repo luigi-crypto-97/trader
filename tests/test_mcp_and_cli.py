@@ -662,8 +662,14 @@ def test_run_waits_for_the_broker_but_not_for_bad_config() -> None:
     def bad_config() -> str:
         raise ValueError("approval_mode=auto requires opt-in")
 
+    def missing_file() -> str:
+        raise FileNotFoundError("config/risk.yaml")
+
     with pytest.raises(ValueError):
         _start_runtime(sleep=slept.append, build=bad_config)
+    with pytest.raises(FileNotFoundError):
+        _start_runtime(sleep=slept.append, build=missing_file)
+    assert len(slept) == 2  # neither was retried
 
 
 def test_backfill_fills_the_lookback_one_day_per_call(cli_env: Path, monkeypatch: pytest.MonkeyPatch) -> None:

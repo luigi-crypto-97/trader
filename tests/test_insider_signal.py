@@ -48,6 +48,7 @@ def add_tx(
                 is_10b5_1=plan,
                 accepted_at=accepted,
                 ingested_at=accepted,
+                footnotes_parsed=True,
             )
         )
 
@@ -259,15 +260,50 @@ def test_load_params_from_yaml(tmp_path: Path) -> None:
 
 
 def test_repository_signal_config_is_the_preregistered_hypothesis() -> None:
-    from trader.config import Settings
+    from trader.config import Settings, load_risk_limits
     from trader.signals.insider import load_params
 
-    p = load_params(Settings().signals_config_path)
+    s = Settings(_env_file=None)  # type: ignore[call-arg]
+    p = load_params(s.signals_config_path)
     assert (p.min_insiders, p.min_total_value, p.horizon_sessions, p.stop_loss_pct) == (
         2,
         D("500000"),
         60,
         D("0.25"),
     )
-    limits = Settings().risk_limits()
+    limits = load_risk_limits(s.risk_config_path)  # without the private restricted list
     assert limits.min_stop_loss_pct <= p.stop_loss_pct <= limits.max_stop_loss_pct  # not clamped by sizing
+
+
+def test_rows_with_unread_footnotes_are_not_trusted(tmp_path: Path) -> None:
+    db = db_at(tmp_path)
+    _pair(db, "ACME", NOW - timedelta(hours=3))
+    _flag(db, "ACME-2", footnotes_parsed=False)
+    assert find_insider_clusters(db, NOW) == []
+    assert find_insider_clusters(db, NOW, InsiderClusterParams(require_parsed_footnotes=False))
+
+
+def test_cooldown_ignores_signals_from_the_future(tmp_path: Path) -> None:
+    from trader.db import SignalRow
+
+    db = db_at(tmp_path)
+    _pair(db, "ACME", NOW - timedelta(hours=2))
+    with db.session() as s:
+        s.add(
+            SignalRow(
+                id="later",
+                created_at=NOW + timedelta(days=1),
+                updated_at=NOW + timedelta(days=1),
+                source="insider_cluster",
+                ticker="ACME",
+                side="BUY",
+                horizon_days=60,
+                conviction=D("0.6"),
+                stop_loss_pct=D("0.1"),
+                thesis="t",
+                evidence="[]",
+                dedup_key="insider_cluster:ACME:later",
+                status="PROPOSED",
+            )
+        )
+    assert [s.ticker for s in find_insider_clusters(db, NOW)] == ["ACME"]

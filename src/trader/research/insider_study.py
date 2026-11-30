@@ -19,7 +19,7 @@ import math
 import statistics
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -215,16 +215,29 @@ class Variant:
     generator: Callable[[datetime], list[Signal]]
 
 
-def default_variants(db: Database) -> list[Variant]:
-    """The four variants declared before running the study (do not add after seeing results)."""
+def default_variants(db: Database, *, filtered: bool = False) -> list[Variant]:
+    """The four pre-declared variants. Parameters are pinned to the original study (no footnote
+    filter, no freshness rule) so it stays reproducible; ``filtered=True`` re-runs the same grid with
+    the data-quality filter and the freshness rule of production (a robustness check, not a
+    selection). The per-ticker cooldown is always off here: events are de-duplicated by the study."""
+    if filtered:
+        base = InsiderClusterParams(max_stale_sessions=1, cooldown_days=0)
+    else:
+        base = InsiderClusterParams(
+            exclude_plan_purchases=False,
+            exclude_offering_purchases=False,
+            exclude_converted_prices=False,
+            max_stale_sessions=None,
+            cooldown_days=0,
+        )
     grid = [
-        ("A", "2+ insider, totale >= 100k USD (parametri di produzione)", InsiderClusterParams()),
-        ("B", "3+ insider, totale >= 100k USD", InsiderClusterParams(min_insiders=3)),
-        ("C", "2+ insider, totale >= 500k USD", InsiderClusterParams(min_total_value=Decimal("500000"))),
+        ("A", "2+ insider, totale >= 100k USD (parametri di produzione)", base),
+        ("B", "3+ insider, totale >= 100k USD", replace(base, min_insiders=3)),
+        ("C", "2+ insider, totale >= 500k USD", replace(base, min_total_value=Decimal("500000"))),
         (
             "D",
             "2+ insider, totale >= 100k USD, almeno un CEO/CFO/Presidente/Chair",
-            InsiderClusterParams(require_senior_buyer=True),
+            replace(base, require_senior_buyer=True),
         ),
     ]
 

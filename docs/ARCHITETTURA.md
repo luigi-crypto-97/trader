@@ -58,7 +58,8 @@ le classifica:
 | Prezzo convertito | prezzo tradotto da TWD, EUR, ARS (emittenti esteri, che dal 2026 depositano i Form 4) | Esclusa |
 
 Le stesse regole valgono per i dati del feed e per gli archivi trimestrali (colonne `*_FN`), così
-ricerca e produzione restano identiche. Sui 30 giorni fino al 30/11/2026 il filtro ha marcato 277
+ricerca e produzione restano identiche. Un acquisto le cui note non sono state lette non è
+considerato pulito: resta fuori dal cluster finché `trader ingest refresh-flags` non lo classifica. Sui 30 giorni fino al 30/11/2026 il filtro ha marcato 277
 acquisti su 2.520.
 
 Un cluster viene proposto solo se è **fresco**: il suo filing qualificante più recente ha al
@@ -71,9 +72,9 @@ proporrebbe cluster vecchi di settimane. Un titolo già proposto non torna per 3
 - `capital_cap` (1.000 USD) limita il capitale su cui si calcolano dimensione, peso della posizione
   ed esposizione: il conto paper IBKR, che parte da 1.000.000 USD, opera come il conto reale
   previsto. Drawdown e perdita giornaliera restano misurati sull'equity del conto.
-- Le quotazioni IBKR ritardate (senza abbonamento in tempo reale) sono datate 15 minuti indietro:
-  il controllo di freschezza blocca le entrate invece di operare su prezzi vecchi. Le uscite non
-  dipendono dai dati e restano sempre consentite.
+- Le quotazioni IBKR ritardate (senza abbonamento in tempo reale) sono marcate come tali e datate
+  15 minuti indietro: il controllo `realtime_quote` blocca le entrate invece di operare su prezzi
+  vecchi. Le uscite restano sempre consentite: con dati non freschi o ritardati partono a mercato.
 - Dopo un'installazione nuova o un fermo, il ciclo recupera un giorno di Form 4 per volta (fino a
   35 giorni) come ultima fase, senza mai ritardare ordini e uscite.
 
@@ -87,7 +88,7 @@ rete Docker; le credenziali IBKR non entrano nel container del sistema; i dati r
 
 Entrate (tutti obbligatori): kill switch spento · equity positiva · drawdown massimo (oltre la
 soglia attiva il kill switch) · perdita giornaliera · restricted list · whitelist · ordini/giorno ·
-solo ordini limite · passo di quantità · quotazione disponibile e recente · quotazione a due lati ·
+solo ordini limite · passo di quantità · quotazione disponibile, recente e in tempo reale · quotazione a due lati ·
 spread massimo · prezzo minimo · deviazione del limite dal prezzo di riferimento · controvalore
 minimo · incidenza commissioni · contante regolato · peso massimo della posizione · esposizione
 lorda (peso ed esposizione misurati su min(equity, capital_cap)) · numero di posizioni · liquidità

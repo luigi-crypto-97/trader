@@ -19,6 +19,9 @@ from trader.marketdata import SplitMap
 from trader.research.insider_study import EventBuilder, StudyConfig, report_block
 
 DECLARED_ON = date(2026, 11, 25)
+# Operational definition completed on 30/11 (footnote filter, freshness, cooldown) before any event:
+# only signals proposed from that day on belong to the forward test.
+DEFINED_ON = date(2026, 11, 30)
 MIN_MONTHS = 6
 MIN_T = 2.0
 
@@ -68,8 +71,8 @@ def verdict(block: dict[str, Any], horizon: int) -> tuple[str, str]:
 def evaluate_forward(
     timed: Sequence[TimedSignal], prices: PriceData, cfg: ForwardConfig, splits: SplitMap | None = None
 ) -> dict[str, Any]:
-    if cfg.start < DECLARED_ON:
-        raise ValueError(f"the forward test only uses data after {DECLARED_ON.isoformat()}")
+    if cfg.start < DEFINED_ON:
+        raise ValueError(f"the forward test only uses signals proposed from {DEFINED_ON.isoformat()} on")
     study = cfg.study()
     usable = [t for t in timed if study.start <= t.available_at.date() <= study.end]
     events, drops = EventBuilder(prices, study, splits).build(usable)

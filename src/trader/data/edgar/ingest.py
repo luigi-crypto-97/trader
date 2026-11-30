@@ -12,12 +12,13 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 from sqlalchemy import select
 
 from trader.data.edgar.client import EdgarClient, EdgarDeferred, EdgarError
 from trader.data.edgar.datasets import normalize_symbol
-from trader.data.edgar.form4 import OwnershipParseError, parse_ownership_xml
+from trader.data.edgar.form4 import FootnoteFlags, OwnershipParseError, parse_ownership_xml
 from trader.data.edgar.index import IndexEntry
 from trader.data.edgar.sgml import Submission, SubmissionParseError, html_to_text, parse_submission
 from trader.db import Database, FilingRow, FilingTextRow, InsiderTransactionRow
@@ -220,21 +221,22 @@ class EdgarIngestor:
                 except (SubmissionParseError, OwnershipParseError) as exc:
                     report.errors.append(f"{acc}: {exc}")
                     continue
-                parsed = {
-                    (tx.transaction_date, tx.shares, tx.price): tx.flags
-                    for tx in own.transactions
-                    if tx.code == "P"
-                }
+                # Identical (date, shares, price) purchases are matched in filing order.
+                parsed: dict[tuple[date, Decimal, Decimal | None], list[FootnoteFlags]] = {}
+                for tx in own.transactions:
+                    if tx.code == "P":
+                        parsed.setdefault((tx.transaction_date, tx.shares, tx.price), []).append(tx.flags)
                 with self.db.session() as s:
                     rows = s.scalars(
-                        select(InsiderTransactionRow).where(
-                            InsiderTransactionRow.accession == acc, InsiderTransactionRow.code == "P"
-                        )
+                        select(InsiderTransactionRow)
+                        .where(InsiderTransactionRow.accession == acc, InsiderTransactionRow.code == "P")
+                        .order_by(InsiderTransactionRow.seq)
                     )
                     for row in rows:
-                        flags = parsed.get((row.transaction_date, row.shares, row.price))
-                        if flags is None:
+                        queue = parsed.get((row.transaction_date, row.shares, row.price))
+                        if not queue:
                             continue
+                        flags = queue.pop(0)
                         row.plan_purchase = flags.plan_purchase
                         row.offering_purchase = flags.offering_purchase
                         row.converted_price = flags.converted_price

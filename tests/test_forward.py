@@ -53,11 +53,11 @@ def rising(start: float, step: float) -> dict[date, Bar]:
 
 
 def test_forward_uses_only_new_data_and_reports_pending() -> None:
-    with pytest.raises(ValueError):
-        evaluate_forward([], {"IWM": flat(200)}, ForwardConfig(start=date(2026, 11, 1), end=DAYS[-1]))
+    with pytest.raises(ValueError):  # signals produced before the definition was completed
+        evaluate_forward([], {"IWM": flat(200)}, ForwardConfig(start=date(2026, 11, 26), end=DAYS[-1]))
     prices: PriceData = {"IWM": flat(200), "WIN": rising(20, 0.05)}
     timed = [TimedSignal(sig("WIN"), at_close(DAYS[25]))]
-    result = evaluate_forward(timed, prices, ForwardConfig(start=date(2026, 11, 26), end=DAYS[-1]))
+    result = evaluate_forward(timed, prices, ForwardConfig(start=date(2026, 11, 30), end=DAYS[-1]))
     assert result["events"] == 1 and result["verdict"] == "pending"
     assert result["event_list"][0]["entry_day"] == DAYS[26].isoformat()
     assert result["event_list"][0]["excess_60"] > 0
@@ -80,6 +80,16 @@ def test_forward_end_to_end_passes_with_persistent_winners() -> None:
         t = f"W{m}"
         prices[t] = rising(20, 0.02 + 0.01 * m)
         timed.append(TimedSignal(sig(t), at_close(DAYS[5 + 21 * m])))
-    result = evaluate_forward(timed, prices, ForwardConfig(start=date(2026, 11, 26), end=DAYS[-1]))
+    result = evaluate_forward(timed, prices, ForwardConfig(start=date(2026, 11, 30), end=DAYS[-1]))
     assert result["stats"]["h60"]["months_n"] >= 6
     assert result["verdict"] == "passed"
+
+
+def test_signals_before_the_start_are_not_counted() -> None:
+    prices: PriceData = {"IWM": flat(200), "OLD": rising(20, 0.05), "NEW": rising(20, 0.05)}
+    timed = [
+        TimedSignal(sig("OLD"), datetime(2026, 11, 27, 21, tzinfo=UTC)),
+        TimedSignal(sig("NEW"), at_close(DAYS[30])),  # after 20 sessions of volume history
+    ]
+    result = evaluate_forward(timed, prices, ForwardConfig(start=date(2026, 11, 30), end=DAYS[-1]))
+    assert result["signals"] == 1 and [e["ticker"] for e in result["event_list"]] == ["NEW"]

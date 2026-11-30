@@ -343,7 +343,29 @@ def test_capital_cap_sizes_like_the_planned_account(make_quote, make_account, no
 def test_repository_risk_config_supports_the_wide_stop() -> None:
     from trader.config import Settings
 
-    limits = load_risk_limits(Settings().risk_config_path)
+    limits = load_risk_limits(Settings(_env_file=None).risk_config_path)  # type: ignore[call-arg]
     assert limits.capital_cap == D("1000") and limits.max_stop_loss_pct >= D("0.25")
     # A 25% stop on a 1,000 USD account still produces an order above the minimum order value.
     assert D("1000") * limits.risk_per_trade_pct * D("0.5") / D("0.25") >= limits.min_order_value
+
+
+def test_delayed_quotes_block_entries_but_never_exits(limits, make_quote, make_account, now) -> None:  # type: ignore[no-untyped-def]
+    delayed = make_quote().model_copy(update={"delayed": True})
+    d = engine(limits).evaluate(buy(), quote=delayed, account=make_account(), state=CLEAN, now=now)
+    assert not d.approved and failed(d) == {"realtime_quote"}
+    sell = OrderRequest(ticker="ACME", side=Side.SELL, qty=D("2"), order_type=OrderType.MARKET)
+    held = make_account(positions={"ACME": ("2", "50")})
+    assert engine(limits).evaluate(sell, quote=delayed, account=held, state=CLEAN, now=now).approved
+
+
+def test_capital_cap_above_equity_changes_nothing(make_quote, make_account, now) -> None:  # type: ignore[no-untyped-def]
+    small = make_account(cash="1000")
+    a = plan_entry(signal(), make_quote(), small, RiskLimits(capital_cap=D("5000")), IbkrTieredUS())
+    b = plan_entry(signal(), make_quote(), small, RiskLimits(), IbkrTieredUS())
+    assert a == b
+
+
+def test_restricted_list_is_never_printed() -> None:
+    limits = RiskLimits(restricted=["PRIVX"])
+    assert "PRIVX" not in repr(limits) and "PRIVX" not in str(limits)
+    assert limits.is_restricted("PRIVX")

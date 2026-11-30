@@ -86,6 +86,7 @@ class Quote(_Model):
     ask: Decimal | None = None
     last: Decimal | None = None
     avg_daily_dollar_volume: Decimal | None = None
+    delayed: bool = False  # the source says the data is not real time (e.g. IBKR delayed feed)
 
     v_ts_utc = field_validator("ts")(ensure_utc)
 

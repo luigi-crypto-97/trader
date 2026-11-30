@@ -209,9 +209,10 @@ class IbkrBroker:
             return None
         t = tickers[0]
         ts = t.time if isinstance(t.time, datetime) and t.time.tzinfo else self.clock()
-        if getattr(t, "marketDataType", 1) in DELAYED_DATA_TYPES:
+        delayed = getattr(t, "marketDataType", 1) in DELAYED_DATA_TYPES
+        if delayed:
             # Without a real-time subscription IBKR sends US quotes 15 minutes late: date them
-            # honestly so the freshness check blocks entries instead of trading on stale prices.
+            # honestly and flag them; the risk engine refuses entries on delayed data.
             ts -= DELAYED_DATA_LAG
         bid, ask, last = _num(t.bid), _num(t.ask), _num(t.last) or _num(t.close)
         if bid is None and ask is None and last is None:
@@ -223,6 +224,7 @@ class IbkrBroker:
             ask=ask,
             last=last,
             avg_daily_dollar_volume=self._average_dollar_volume(ticker.upper(), contract),
+            delayed=delayed,
         )
 
     # ---------------------------------------------------------------- orders

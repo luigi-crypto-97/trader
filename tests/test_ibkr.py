@@ -193,7 +193,7 @@ def test_delayed_quotes_are_dated_fifteen_minutes_back(ib: FakeIB) -> None:
 
     ib.reqTickers = lambda c: [NS(time=NOW, bid=49.9, ask=50.1, last=50.0, close=49.0, marketDataType=3)]  # type: ignore[method-assign]
     q = IbkrBroker(ib, clock=lambda: NOW).quote("ACME")
-    assert q is not None and q.ts == NOW - timedelta(minutes=15)
+    assert q is not None and q.ts == NOW - timedelta(minutes=15) and q.delayed
     ib.reqTickers = lambda c: [NS(time=NOW, bid=49.9, ask=50.1, last=50.0, close=49.0, marketDataType=1)]  # type: ignore[method-assign]
     live = IbkrBroker(ib, clock=lambda: NOW).quote("ACME")
-    assert live is not None and live.ts == NOW
+    assert live is not None and live.ts == NOW and not live.delayed

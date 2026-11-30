@@ -58,7 +58,7 @@ class RiskLimits(BaseModel):
 
     # Universe
     whitelist: tuple[str, ...] = ()
-    restricted: tuple[str, ...] = ()
+    restricted: tuple[str, ...] = Field(default=(), repr=False)  # private list: never printed
 
     # Workflow
     signal_ttl_minutes: int = 240  # how long an approval request stays valid

@@ -310,3 +310,105 @@ def test_refresh_flags_rereads_stored_purchases(tmp_path: Path) -> None:
         s.execute(update(InsiderTransactionRow).values(footnotes_parsed=False))
     late = EdgarIngestor(client, db).refresh_flags(since=datetime(2026, 11, 20, tzinfo=UTC))
     assert late.candidates == 0
+
+
+def test_refresh_quarter_flags_matches_rows_by_content_not_position(tmp_path: Path) -> None:
+    db = Database(f"sqlite:///{tmp_path / 'feed.sqlite'}")
+    accepted = datetime(2026, 11, 18, 23, tzinfo=UTC)
+    # Rows stored from the live feed, numbered in XML order (reverse of the data set's SK order).
+    feed_rows = [(0, 18, "500", "19.0"), (1, 17, "500", "18.0"), (2, 16, "1000", "17.0")]
+    with db.session() as s:
+        for seq, day, shares, price in feed_rows:
+            s.add(
+                InsiderTransactionRow(
+                    accession="0000000001-26-000001",
+                    seq=seq,
+                    issuer_cik=111,
+                    ticker="ACME",
+                    owner_cik=500,
+                    owner_name="DOE JANE",
+                    is_director=True,
+                    is_officer=False,
+                    is_ten_pct_owner=False,
+                    officer_title="",
+                    transaction_date=date(2026, 11, day),
+                    code="P",
+                    acquired_disposed="A",
+                    shares=D(shares),
+                    price=D(price),
+                    shares_owned_after=None,
+                    direct=True,
+                    is_10b5_1=False,
+                    accepted_at=accepted,
+                    ingested_at=accepted,
+                )
+            )
+    assert refresh_quarter_flags(db, make_zip(tmp_path / "q.zip")) == (3, 2)
+    with db.session() as s:
+        got = {
+            r.transaction_date.day: (r.offering_purchase, r.converted_price)
+            for r in s.scalars(select(InsiderTransactionRow))
+        }
+    assert got == {16: (True, False), 17: (False, True), 18: (False, False)}
+
+
+def test_refresh_flags_keeps_identical_purchases_apart(tmp_path: Path) -> None:
+    acc = "0000000009-26-000010"
+    xml = _ownership_xml(
+        _tx("2026-11-16", "1000", "17.00", shares_fn="F1") + _tx("2026-11-16", "1000", "17.00"),
+        FOOTNOTES,
+    )
+    db = Database(f"sqlite:///{tmp_path / 'dup.sqlite'}")
+    accepted = datetime(2026, 11, 17, 23, 5, tzinfo=UTC)
+    with db.session() as s:
+        s.add(
+            FilingRow(
+                accession=acc,
+                cik=111,
+                ticker="ACME",
+                company="ACME CORP",
+                form="4",
+                items="",
+                filed_date=date(2026, 11, 17),
+                accepted_at=accepted,
+                ingested_at=accepted,
+                url=f"https://www.sec.gov/Archives/edgar/data/111/{acc}.txt",
+            )
+        )
+        for seq in (0, 1):
+            s.add(
+                InsiderTransactionRow(
+                    accession=acc,
+                    seq=seq,
+                    issuer_cik=111,
+                    ticker="ACME",
+                    owner_cik=500,
+                    owner_name="DOE JANE",
+                    is_director=True,
+                    is_officer=True,
+                    is_ten_pct_owner=False,
+                    officer_title="CEO",
+                    transaction_date=date(2026, 11, 16),
+                    code="P",
+                    acquired_disposed="A",
+                    shares=D("1000"),
+                    price=D("17.00"),
+                    shares_owned_after=None,
+                    direct=True,
+                    is_10b5_1=False,
+                    accepted_at=accepted,
+                    ingested_at=accepted,
+                )
+            )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=_submission(acc, xml))
+
+    client = EdgarClient(
+        "test-suite research",
+        http=httpx.Client(transport=httpx.MockTransport(handler)),
+        sleep=lambda _s: None,
+    )
+    report = EdgarIngestor(client, db).refresh_flags()
+    assert report.insider_rows == 2
+    assert _flags(db) == [(0, True, False, False, True), (1, False, False, False, True)]

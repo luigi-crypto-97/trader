@@ -29,7 +29,7 @@ from datetime import UTC, date, datetime, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
-from sqlalchemy import bindparam, insert, select, update
+from sqlalchemy import insert, select
 
 from trader.broker.base import NEW_YORK
 from trader.data.edgar.client import WWW, EdgarClient
@@ -271,7 +271,9 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
 def refresh_quarter_flags(db: Database, zip_path: Path) -> tuple[int, int]:
     """Fill the footnote flags of purchases loaded before footnotes were read.
 
-    Only open-market purchase rows (code P) still marked ``footnotes_parsed=False`` are touched.
+    Only purchase rows (code P) still marked ``footnotes_parsed=False`` are touched. Rows are
+    matched on (transaction date, shares, price) in filing order, not on ``seq``: rows that came
+    from the live feed are numbered in XML order, which can differ from the data set order.
     Returns (rows updated, rows flagged)."""
     with db.session() as s:
         pending = set(
@@ -291,37 +293,40 @@ def refresh_quarter_flags(db: Database, zip_path: Path) -> tuple[int, int]:
         footnotes = _footnotes(zf, set(txs))
     if footnotes is None or not txs:
         return 0, 0
-    updates: list[dict[str, object]] = []
-    flagged = 0
+    parsed: dict[str, dict[tuple[date | None, Decimal | None, Decimal | None], list[FootnoteFlags]]] = {}
     for acc, rows in txs.items():
-        for seq, t in enumerate(_ordered(rows)):
+        for t in _ordered(rows):
             if t.get("TRANS_CODE", "").strip() != "P":
                 continue
-            flags = transaction_flags(acc, t, footnotes)
-            flagged += flags.any
-            updates.append(
-                {
-                    "acc": acc,
-                    "sq": seq,
-                    "plan_purchase": flags.plan_purchase,
-                    "offering_purchase": flags.offering_purchase,
-                    "converted_price": flags.converted_price,
-                    "footnotes_parsed": True,
-                }
+            key = (
+                _parse_date(t.get("TRANS_DATE", "")),
+                _dec(t.get("TRANS_SHARES", "")),
+                _dec(t.get("TRANS_PRICEPERSHARE", "")),
             )
-    stmt = (
-        update(InsiderTransactionRow)
-        .where(
-            InsiderTransactionRow.accession == bindparam("acc"), InsiderTransactionRow.seq == bindparam("sq")
-        )
-        .values(
-            plan_purchase=bindparam("plan_purchase"),
-            offering_purchase=bindparam("offering_purchase"),
-            converted_price=bindparam("converted_price"),
-            footnotes_parsed=bindparam("footnotes_parsed"),
-        )
-    )
+            parsed.setdefault(acc, {}).setdefault(key, []).append(transaction_flags(acc, t, footnotes))
+    updated = flagged = 0
+    accessions = sorted(parsed)
     with db.session() as s:
-        for i in range(0, len(updates), 5000):
-            s.connection().execute(stmt, updates[i : i + 5000])
-    return len(updates), flagged
+        for i in range(0, len(accessions), 900):
+            chunk = accessions[i : i + 900]
+            rows_db = s.scalars(
+                select(InsiderTransactionRow)
+                .where(
+                    InsiderTransactionRow.accession.in_(chunk),
+                    InsiderTransactionRow.code == "P",
+                    InsiderTransactionRow.footnotes_parsed.is_(False),
+                )
+                .order_by(InsiderTransactionRow.accession, InsiderTransactionRow.seq)
+            )
+            for row in rows_db:
+                queue = parsed[row.accession].get((row.transaction_date, row.shares, row.price))
+                if not queue:
+                    continue
+                flags = queue.pop(0)
+                row.plan_purchase = flags.plan_purchase
+                row.offering_purchase = flags.offering_purchase
+                row.converted_price = flags.converted_price
+                row.footnotes_parsed = True
+                updated += 1
+                flagged += flags.any
+    return updated, flagged

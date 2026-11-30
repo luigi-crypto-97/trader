@@ -57,13 +57,23 @@ TRADER_TELEGRAM_CHAT_ID="$(current TRADER_TELEGRAM_CHAT_ID)"
 if [ -z "$TRADER_TELEGRAM_CHAT_ID" ]; then
     echo "Ora apri la chat con il tuo bot su Telegram e inviagli /start (hai 2 minuti)."
     for _ in $(seq 1 40); do
-        resp="$(curl -fsS --max-time 10 "https://api.telegram.org/bot${TRADER_TELEGRAM_BOT_TOKEN}/getUpdates" || true)"
+        # The token goes to curl through stdin (-K -), so it never appears in the process list.
+        resp="$(printf 'url = "https://api.telegram.org/bot%s/getUpdates"\n' "$TRADER_TELEGRAM_BOT_TOKEN" \
+            | curl -fsS --max-time 10 -K - || true)"
         id="$(printf '%s' "$resp" | grep -o '"chat":{"id":[0-9]*' | head -1 | grep -o '[0-9]*$' || true)"
-        if [ -n "$id" ]; then TRADER_TELEGRAM_CHAT_ID="$id"; break; fi
+        name="$(printf '%s' "$resp" | grep -o '"first_name":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+        if [ -n "$id" ]; then
+            read -r -p "Messaggio ricevuto da '${name:-?}' (chat $id). È la tua chat? [S/n] " ok
+            case "${ok:-S}" in
+                [nN]*) die "Chat non confermata: nessun altro deve scrivere al bot. Rilancia lo script.";;
+            esac
+            TRADER_TELEGRAM_CHAT_ID="$id"
+            break
+        fi
         sleep 3
     done
     [ -n "$TRADER_TELEGRAM_CHAT_ID" ] || die "Nessun messaggio ricevuto dal bot: controlla il token e rilancia lo script."
-    echo "Chat privata trovata: $TRADER_TELEGRAM_CHAT_ID"
+    echo "Chat privata confermata: $TRADER_TELEGRAM_CHAT_ID"
 fi
 
 say "== Prezzi storici (Massive, per il forward test) =="

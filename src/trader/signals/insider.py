@@ -48,6 +48,7 @@ class InsiderClusterParams:
     exclude_plan_purchases: bool = True  # ESPP, dividend reinvestment, 401(k), incentive plans
     exclude_offering_purchases: bool = True  # IPO, underwritten/registered offerings, placements
     exclude_converted_prices: bool = True  # price translated from another currency
+    require_parsed_footnotes: bool = True  # with a footnote filter on, skip rows whose notes were never read
     max_stale_sessions: int | None = 1  # newest filing at most this many closed sessions old
     cooldown_days: int = 30  # no new signal for a ticker proposed within this many days
     horizon_days: int = 60  # calendar days; ignored when horizon_sessions is set
@@ -140,6 +141,11 @@ def find_insider_clusters(
             continue
         if p.exclude_10b5_1 and r.is_10b5_1:
             continue
+        footnote_filter = (
+            p.exclude_plan_purchases or p.exclude_offering_purchases or p.exclude_converted_prices
+        )
+        if footnote_filter and p.require_parsed_footnotes and not r.footnotes_parsed:
+            continue  # unknown is not clean: run `trader ingest refresh-flags`
         if p.exclude_plan_purchases and r.plan_purchase:
             continue
         if p.exclude_offering_purchases and r.offering_purchase:
