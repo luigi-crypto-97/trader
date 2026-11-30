@@ -33,7 +33,12 @@ from sqlalchemy import insert, select
 
 from trader.broker.base import NEW_YORK
 from trader.data.edgar.client import WWW, EdgarClient, EdgarError
-from trader.data.edgar.footnotes import TRANSACTION_FOOTNOTE_COLUMNS, classify_footnotes, footnote_ids
+from trader.data.edgar.footnotes import (
+    TRANSACTION_FOOTNOTE_COLUMNS,
+    PurchaseFlags,
+    classify_footnotes,
+    footnote_ids,
+)
 from trader.db import Database, FilingRow, InsiderTransactionRow
 from trader.domain import normalize_ticker
 
@@ -128,10 +133,49 @@ class DatasetReport:
     skipped_no_ticker: int = 0
     filings_stored: int = 0
     transactions_stored: int = 0
+    # With refresh_flags: footnote flags recomputed on rows already stored from this data set.
+    flags_refreshed: int = 0
+    flags_changed: int = 0
+    flags_unmatched: int = 0
+    flags_skipped_feed: int = 0  # filings stored from the live feed: use `reflag-insider` for them
     notes: list[str] = field(default_factory=list)
 
 
-def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -> DatasetReport:
+_ContentKey = tuple[date, str, str, Decimal, Decimal | None, bool, Decimal | None]
+
+
+def _flags(acc: str, t: dict[str, str], footnotes: dict[tuple[str, str], str]) -> PurchaseFlags:
+    return classify_footnotes(
+        [
+            footnotes.get((acc, fid), "")
+            for col in TRANSACTION_FOOTNOTE_COLUMNS
+            for fid in footnote_ids(t.get(col, ""))
+        ]
+    )
+
+
+def _content_key(t: dict[str, str]) -> _ContentKey | None:
+    shares = _dec(t.get("TRANS_SHARES", ""))
+    tdate = _parse_date(t.get("TRANS_DATE", ""))
+    if shares is None or tdate is None:
+        return None
+    return (
+        tdate,
+        t.get("TRANS_CODE", "").strip()[:4],
+        t.get("TRANS_ACQUIRED_DISP_CD", "").strip()[:1],
+        shares,
+        _dec(t.get("TRANS_PRICEPERSHARE", "")),
+        t.get("DIRECT_INDIRECT_OWNERSHIP", "").strip() != "I",
+        _dec(t.get("SHRS_OWND_FOLWNG_TRANS", "")),
+    )
+
+
+def load_quarter(
+    db: Database, zip_path: Path, *, now: datetime | None = None, refresh_flags: bool = False
+) -> DatasetReport:
+    """Load the original Form 4 filings of one quarter. ``refresh_flags`` also recomputes the
+    footnote flags of rows already stored from this data set (offline, no download); rows that came
+    from the live feed keep theirs (they were classified from the XML, which has more information)."""
     now = now or datetime.now(UTC)
     report = DatasetReport(quarter_file=zip_path.name)
     with zipfile.ZipFile(zip_path) as zf:
@@ -147,6 +191,10 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
                 owners.setdefault(r["ACCESSION_NUMBER"], []).append(r)
         txs: dict[str, list[dict[str, str]]] = {}
         for r in _rows(zf, "NONDERIV_TRANS.tsv"):
+            if not txs and not report.notes:
+                missing = [c for c in TRANSACTION_FOOTNOTE_COLUMNS if c not in r]
+                if missing:
+                    report.notes.append(f"NONDERIV_TRANS.tsv lacks {missing}: their footnotes are ignored")
             if r["ACCESSION_NUMBER"] in subs:
                 txs.setdefault(r["ACCESSION_NUMBER"], []).append(r)
         footnotes: dict[tuple[str, str], str] = {}
@@ -169,8 +217,15 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
 
     filing_rows: list[dict[str, object]] = []
     tx_rows: list[dict[str, object]] = []
+    refresh: dict[str, tuple[datetime | None, list[tuple[_ContentKey, PurchaseFlags]]]] = {}
     for acc, sub in subs.items():
         if acc in existing:
+            if refresh_flags:
+                filed_day = _parse_date(sub.get("FILING_DATE", ""))
+                refresh[acc] = (
+                    end_of_filing_day(filed_day) if filed_day else None,
+                    [(k, _flags(acc, t, footnotes)) for t in txs.get(acc, []) if (k := _content_key(t))],
+                )
             continue
         filed = _parse_date(sub.get("FILING_DATE", ""))
         ticker = normalize_symbol(sub.get("ISSUERTRADINGSYMBOL", ""))
@@ -213,13 +268,7 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
             tdate = _parse_date(t.get("TRANS_DATE", ""))
             if shares is None or tdate is None:
                 continue
-            flags = classify_footnotes(
-                [
-                    footnotes.get((acc, fid), "")
-                    for col in TRANSACTION_FOOTNOTE_COLUMNS
-                    for fid in footnote_ids(t.get(col, ""))
-                ]
-            )
+            flags = _flags(acc, t, footnotes)
             tx_rows.append(
                 {
                     "accession": acc,
@@ -255,4 +304,52 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
             s.execute(insert(InsiderTransactionRow), tx_rows[i : i + 5000])
     report.filings_stored = len(filing_rows)
     report.transactions_stored = len(tx_rows)
+    if refresh:
+        _refresh_flags(db, refresh, report)
     return report
+
+
+def _refresh_flags(
+    db: Database,
+    refresh: dict[str, tuple[datetime | None, list[tuple[_ContentKey, PurchaseFlags]]]],
+    report: DatasetReport,
+) -> None:
+    accessions = sorted(refresh)
+    for i in range(0, len(accessions), 900):  # stay below SQLite's bound-parameter limit
+        chunk = accessions[i : i + 900]
+        with db.session() as s:
+            query = select(FilingRow.accession, FilingRow.accepted_at).where(FilingRow.accession.in_(chunk))
+            accepted: dict[str, datetime] = {acc: at for acc, at in s.execute(query)}
+            rows: dict[str, list[InsiderTransactionRow]] = {}
+            for r in s.scalars(
+                select(InsiderTransactionRow)
+                .where(InsiderTransactionRow.accession.in_(chunk))
+                .order_by(InsiderTransactionRow.accession, InsiderTransactionRow.seq)
+            ):
+                rows.setdefault(r.accession, []).append(r)
+            for acc in chunk:
+                marker, keyed = refresh[acc]
+                if marker is None or accepted.get(acc) != marker:
+                    report.flags_skipped_feed += 1
+                    continue
+                pool = list(keyed)
+                for r in rows.get(acc, []):
+                    key = (
+                        r.transaction_date,
+                        r.code,
+                        r.acquired_disposed,
+                        r.shares,
+                        r.price,
+                        r.direct,
+                        r.shares_owned_after,
+                    )
+                    hit = next((j for j, (k, _) in enumerate(pool) if k == key), None)
+                    if hit is None:
+                        report.flags_unmatched += 1
+                        continue
+                    flags = pool.pop(hit)[1]
+                    new = (flags.plan_purchase, flags.offering_purchase, flags.foreign_security)
+                    if (r.plan_purchase, r.offering_purchase, r.foreign_security) != new:
+                        report.flags_changed += 1
+                    r.plan_purchase, r.offering_purchase, r.foreign_security = new
+                    report.flags_refreshed += 1

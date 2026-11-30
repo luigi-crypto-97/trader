@@ -23,7 +23,6 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
-    false,
     inspect,
     select,
     text,
@@ -114,11 +113,12 @@ class InsiderTransactionRow(Base):
     shares_owned_after: Mapped[Decimal | None] = mapped_column(DecimalText, nullable=True)
     direct: Mapped[bool] = mapped_column(Boolean, default=True)
     is_10b5_1: Mapped[bool] = mapped_column(Boolean, default=False)
-    # From the footnotes attached to the transaction (see trader.data.edgar.footnotes). Rows stored
-    # before these columns existed read False until re-flagged (``trader data reflag-insider``).
-    plan_purchase: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    offering_purchase: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
-    foreign_security: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # From the footnotes attached to the transaction (see trader.data.edgar.footnotes). NULL means
+    # "not classified": rows stored before these columns existed, until re-flagged
+    # (``trader data reflag-insider`` or ``trader data insider-history --refresh-flags``).
+    plan_purchase: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    offering_purchase: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
+    foreign_security: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     accepted_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     ingested_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
@@ -261,10 +261,10 @@ def make_engine(url: str) -> Engine:
 
 # Columns added after the first release: (table, column, DDL type and default). create_all() does
 # not alter existing tables, so older databases get them here.
-_ADDED_COLUMNS = (
-    ("insider_transactions", "plan_purchase", "BOOLEAN NOT NULL DEFAULT FALSE"),
-    ("insider_transactions", "offering_purchase", "BOOLEAN NOT NULL DEFAULT FALSE"),
-    ("insider_transactions", "foreign_security", "BOOLEAN NOT NULL DEFAULT FALSE"),
+_ADDED_COLUMNS = (  # nullable: existing rows read NULL ("not classified"), never a false "no"
+    ("insider_transactions", "plan_purchase", "BOOLEAN"),
+    ("insider_transactions", "offering_purchase", "BOOLEAN"),
+    ("insider_transactions", "foreign_security", "BOOLEAN"),
 )
 
 log = logging.getLogger(__name__)

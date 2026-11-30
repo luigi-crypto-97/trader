@@ -26,7 +26,12 @@ from trader.data.edgar.sgml import parse_submission
 from trader.db import Database, InsiderTransactionRow
 from trader.marketdata import Bar
 from trader.research.insider_study import default_variants
-from trader.signals.insider import InsiderClusterParams, find_insider_clusters, reference_close_from_bars
+from trader.signals.insider import (
+    InsiderClusterParams,
+    find_insider_clusters,
+    reference_close_from_bars,
+    unclassified_purchases,
+)
 
 FIX = Path(__file__).parent / "fixtures" / "edgar"
 NOW = datetime(2026, 11, 24, 21, tzinfo=UTC)
@@ -283,9 +288,8 @@ def test_existing_database_gets_the_new_columns(tmp_path: Path) -> None:
     con = sqlite3.connect(path)
     cols = {r[1] for r in con.execute("PRAGMA table_info(insider_transactions)")}
     assert {"plan_purchase", "offering_purchase", "foreign_security"} <= cols
-    assert con.execute("SELECT plan_purchase, foreign_security FROM insider_transactions").fetchall() == [
-        (0, 0)
-    ]
+    rows = con.execute("SELECT plan_purchase, foreign_security FROM insider_transactions").fetchall()
+    assert rows == [(None, None)]  # stored before the flags: "not classified", not "no"
     con.close()
 
 
@@ -427,3 +431,167 @@ def test_study_can_reproduce_results_without_the_footnote_filters(tmp_path: Path
     legacy = {v.name: v.generator(NOW) for v in default_variants(db, footnote_filters=False)}
     assert all(not sigs for sigs in filtered.values())
     assert [s.ticker for s in legacy["A"]] == ["EXSC"]
+
+
+# ------------------------------------------------------- review follow-ups
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # genuine open-market purchases: nothing flagged
+        ("Shares purchased in the open market through a self-directed 401(k) brokerage account.", ""),
+        ("Purchased in open market transactions after the closing of the Issuer's public offering.", ""),
+        ("The reporting person undertakes to provide to Northwest Pipe Company full information.", ""),
+        (
+            "Bought to satisfy the stock ownership guidelines adopted under the 2020 Equity Incentive Plan.",
+            "",
+        ),
+        ("Includes 412 shares acquired under the Employee Stock Purchase Plan since the last report.", ""),
+        ("Ordinary shares, nominal value EUR 0.001 each.", ""),
+        # not open-market purchases
+        ("Shares purchased under the Non-Employee Director Stock Purchase Plan.", "plan"),
+        ("Represents shares acquired through the reinvestment of dividends.", "plan"),
+        ("Shares received in lieu of the director's annual cash retainer.", "plan"),
+        ("Shares purchased in the subscription offering of the mutual-to-stock conversion.", "offering"),
+        ("Purchased pursuant to a Subscription Agreement with the Issuer.", "offering"),
+        ("Shares acquired from the Company in a privately negotiated transaction.", "offering"),
+        ("The securities were purchased in the PIPE at $4.00 per share.", "offering"),
+        # prices not in USD per US-listed share, translated or not
+        ("The price per ordinary share is JPY 3,050.", "foreign"),
+        ("The price reported in Column 4 is in Canadian dollars.", "foreign"),
+        ("Converted from CDN$ at the exchange rate in effect on the transaction date.", "foreign"),
+    ],
+)
+def test_classifier_wordings(text: str, expected: str) -> None:
+    flags = classify_footnotes([text])
+    got = {
+        k
+        for k, on in (
+            ("plan", flags.plan_purchase),
+            ("offering", flags.offering_purchase),
+            ("foreign", flags.foreign_security),
+        )
+        if on
+    }
+    assert got == ({expected} if expected else set())
+
+
+TRX_FN = (
+    "ACCESSION_NUMBER\tNONDERIV_TRANS_SK\tSECURITY_TITLE\tSECURITY_TITLE_FN\tTRANS_DATE\tTRANS_CODE\t"
+    "TRANS_SHARES\tTRANS_SHARES_FN\tTRANS_PRICEPERSHARE\tTRANS_PRICEPERSHARE_FN\tTRANS_ACQUIRED_DISP_CD\t"
+    "SHRS_OWND_FOLWNG_TRANS\tSHRS_OWND_FOLWNG_TRANS_FN\tDIRECT_INDIRECT_OWNERSHIP\n"
+)
+
+
+def plan_fixture_zip(path: Path, title_fn: str = "") -> Path:
+    """The plan-purchase fixture XML expressed as SEC data set rows."""
+    acc = "0009100001-26-000001"
+    sub = (
+        "ACCESSION_NUMBER\tFILING_DATE\tDOCUMENT_TYPE\tISSUERCIK\tISSUERNAME\tISSUERTRADINGSYMBOL\t"
+        "AFF10B5ONE\n"
+    )
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "SUBMISSION.tsv", sub + f"{acc}\t23-NOV-2026\t4\t0009000001\tEXAMPLE PLAN CORP\tEXPL\t0\n"
+        )
+        zf.writestr(
+            "REPORTINGOWNER.tsv",
+            "ACCESSION_NUMBER\tRPTOWNERCIK\tRPTOWNERNAME\tRPTOWNER_RELATIONSHIP\tRPTOWNER_TITLE\n"
+            f"{acc}\t0009100001\tExample Officer One\tOfficer\tVP\n",
+        )
+        zf.writestr(
+            "NONDERIV_TRANS.tsv",
+            TRX_FN
+            + f"{acc}\t1\tCommon Shares\t{title_fn}\t20-NOV-2026\tP\t3000\tF1\t40.00\t\tA\t13000\t\tI\n"
+            + f"{acc}\t2\tCommon Shares\t{title_fn}\t20-NOV-2026\tP\t2000\t\t40.00\t\tA\t7000\t\tI\n"
+            + f"{acc}\t3\tCommon Shares\t{title_fn}\t21-NOV-2026\tP\t4000\t\t41.00\tF3\tA\t24000\tF4\tD\n",
+        )
+        zf.writestr(
+            "FOOTNOTES.tsv",
+            "ACCESSION_NUMBER\tFOOTNOTE_ID\tFOOTNOTE_TXT\n"
+            f"{acc}\tF1\tCommon Shares purchased and held under the issuer's Employee Stock Purchase Plan.\n"
+            f"{acc}\tF3\tWeighted average price; bought on the open market at $40.50 to $41.50.\n"
+            f"{acc}\tF4\tIncludes 1,000 shares previously acquired under the Employee Stock Purchase Plan.\n"
+            f"{acc}\tF9\tIncludes 1,000 shares acquired under the Employee Stock Purchase Plan.\n",
+        )
+    return path
+
+
+def test_xml_and_data_set_paths_agree(tmp_path: Path) -> None:
+    """Same purchases, same footnotes: the live parser and the data set loader give the same flags
+    (the second XML purchase carries its LTI footnote on the transaction code, which the data set
+    has no column for, so it is left out of the data set version)."""
+    xml = parse_ownership_xml(fixture_xml("form4_plan_purchase.xml")).transactions
+    db = db_at(tmp_path)
+    load_quarter(db, plan_fixture_zip(tmp_path / "2026q4_form345.zip"))
+    with db.session() as s:
+        rows = list(s.scalars(select(InsiderTransactionRow).order_by(InsiderTransactionRow.seq)))
+    assert rows[0].plan_purchase == xml[0].flags.plan_purchase is True
+    assert rows[2].plan_purchase == xml[2].flags.plan_purchase is False
+    assert not rows[1].plan_purchase
+
+
+def test_holdings_text_on_the_security_title_does_not_flag(tmp_path: Path) -> None:
+    db = db_at(tmp_path)
+    load_quarter(db, plan_fixture_zip(tmp_path / "2026q4_form345.zip", title_fn="F9"))
+    with db.session() as s:
+        rows = list(s.scalars(select(InsiderTransactionRow).order_by(InsiderTransactionRow.seq)))
+    assert [r.plan_purchase for r in rows] == [True, False, False]
+
+
+def test_refresh_flags_offline_leaves_feed_rows_alone(tmp_path: Path) -> None:
+    db = db_at(tmp_path)
+    z = plan_fixture_zip(tmp_path / "2026q4_form345.zip")
+    load_quarter(db, z)
+    store(db, "form4_ipo_purchase.xml", "0009200001-26-000001", "EXBO")  # from the live feed
+    with db.session() as s:
+        for r in s.scalars(select(InsiderTransactionRow)):
+            r.plan_purchase = r.offering_purchase = r.foreign_security = None
+    report = load_quarter(db, z, refresh_flags=True)
+    assert report.filings_stored == 0 and report.flags_refreshed == 3 and report.flags_changed == 3
+    assert report.flags_unmatched == 0 and report.flags_skipped_feed == 0
+    with db.session() as s:
+        rows = {(r.accession, r.seq): r for r in s.scalars(select(InsiderTransactionRow))}
+    assert [rows[("0009100001-26-000001", i)].plan_purchase for i in range(3)] == [True, False, False]
+    assert rows[("0009200001-26-000001", 0)].offering_purchase is None  # left to reflag-insider
+
+
+def test_unclassified_rows_are_reported_and_not_silently_filtered(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = db_at(tmp_path)
+    store(db, "form4_fpi_ads_purchase.xml", "0009300002-26-000001", "EXSC", "20261118170000")
+    store(db, "form4_fpi_foreign_line.xml", "0009300001-26-000001", "EXSC", "20261120170000")
+    with db.session() as s:
+        for r in s.scalars(select(InsiderTransactionRow)):
+            r.foreign_security = None  # stored by the previous version
+    assert unclassified_purchases(db, NOW - timedelta(days=30), NOW) == 2
+    with caplog.at_level(logging.WARNING, logger="trader.signals.insider"):
+        assert [s.ticker for s in find_insider_clusters(db, NOW)] == ["EXSC"]
+    assert any("reflag-insider" in r.getMessage() for r in caplog.records)
+
+
+def test_reflag_matches_identical_rows_one_to_one(tmp_path: Path) -> None:
+    db = db_at(tmp_path)
+    acc = "0009300001-26-000001"
+    twice = fixture_xml("form4_fpi_foreign_line.xml").replace(
+        "</nonDerivativeTable>",
+        fixture_xml("form4_fpi_foreign_line.xml")
+        .split("<nonDerivativeTransaction>")[1]
+        .split("</nonDerivativeTransaction>")[0]
+        .join(["<nonDerivativeTransaction>", "</nonDerivativeTransaction></nonDerivativeTable>"]),
+    )
+    ing = EdgarIngestor(EdgarClient("test-suite research"), db, clock=lambda: NOW)
+    entry = IndexEntry(cik=1, company="X", form="4", filed=date(2026, 11, 23), path=f"edgar/{acc}.txt")
+    ing.store(parse_submission(submission(twice, acc)), entry, {9000003: "EXSC"})
+    with db.session() as s:
+        for r in s.scalars(select(InsiderTransactionRow)):
+            r.foreign_security = None
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=submission(twice, acc))
+
+    client = EdgarClient("test-suite research", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    report = EdgarIngestor(client, db, clock=lambda: NOW).reflag_purchases(NOW - timedelta(days=30))
+    assert report.rows_checked == 2 and report.rows_changed == 2 and report.unmatched == 0

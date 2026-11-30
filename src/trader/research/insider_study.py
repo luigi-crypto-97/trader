@@ -326,6 +326,11 @@ def run_study(
     return results
 
 
+def _unclassified_note(results: dict[str, Any]) -> str:
+    n = int(results.get("unclassified_purchases", 0) or 0)
+    return f" (ATTENZIONE: {n} acquisti senza flag, non filtrati)" if n else ""
+
+
 def _pct(x: float | None) -> str:
     return "n/d" if x is None else f"{x * 100:+.2f}%"
 
@@ -342,7 +347,8 @@ def render_markdown(results: dict[str, Any]) -> str:
         f"Filtri: prezzo ≥ {cfg['min_price']} USD, controvalore medio 20 sedute ≥ {cfg['min_adv']} USD, "
         f"un evento per titolo ogni {cfg['min_gap_days']} giorni.",
         "Esclusione degli acquisti P da piani per dipendenti, offerte dell'emittente e titoli esteri "
-        f"(note dei Form 4): {'sì' if results.get('footnote_filters', True) else 'no'}.",
+        f"(note dei Form 4): {'sì' if results.get('footnote_filters', True) else 'no'}"
+        f"{_unclassified_note(results)}.",
         f"Regola di selezione (fissata prima dei risultati): {results['selection_rule']}.",
         f"**Variante scelta: {results['chosen_variant']}**",
         "",

@@ -47,6 +47,7 @@ class ReflagReport:
     filings: int = 0
     rows_checked: int = 0
     rows_flagged: int = 0  # rows with at least one flag after re-reading the footnotes
+    rows_changed: int = 0  # rows whose flags differ from what was stored (NULL counts as different)
     unmatched: int = 0  # stored rows with no identical transaction in the re-read filing
     deferred: int = 0
     errors: list[str] = field(default_factory=list)
@@ -190,9 +191,9 @@ class EdgarIngestor:
         with self.db.session() as s:
             rows = list(
                 s.scalars(
-                    select(InsiderTransactionRow).where(
-                        InsiderTransactionRow.accepted_at > since, InsiderTransactionRow.code == "P"
-                    )
+                    select(InsiderTransactionRow)
+                    .where(InsiderTransactionRow.accepted_at > since, InsiderTransactionRow.code == "P")
+                    .order_by(InsiderTransactionRow.accession, InsiderTransactionRow.seq)
                 )
             )
             by_acc: dict[str, list[InsiderTransactionRow]] = {}
@@ -238,6 +239,8 @@ class EdgarIngestor:
                         and t.transaction_date == r.transaction_date
                         and t.shares == r.shares
                         and t.price == r.price
+                        and t.direct == r.direct
+                        and t.shares_owned_after == r.shares_owned_after
                     ),
                     None,
                 )
@@ -252,9 +255,10 @@ class EdgarIngestor:
                     if row is None:  # deleted meanwhile
                         report.unmatched += 1
                         continue
-                    row.plan_purchase = tx.flags.plan_purchase
-                    row.offering_purchase = tx.flags.offering_purchase
-                    row.foreign_security = tx.flags.foreign_security
+                    new = (tx.flags.plan_purchase, tx.flags.offering_purchase, tx.flags.foreign_security)
+                    if (row.plan_purchase, row.offering_purchase, row.foreign_security) != new:
+                        report.rows_changed += 1
+                    row.plan_purchase, row.offering_purchase, row.foreign_security = new
                     report.rows_flagged += int(tx.flags.any)
         return report
 

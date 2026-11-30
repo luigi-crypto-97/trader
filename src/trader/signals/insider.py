@@ -16,6 +16,7 @@ foreign-currency prices of foreign issuers, whose insiders file Form 4 since 18 
 
 from __future__ import annotations
 
+import logging
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -23,7 +24,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from trader.broker.calendar import NEW_YORK
 from trader.db import Database, FilingRow, InsiderTransactionRow
@@ -32,6 +33,32 @@ from trader.marketdata import PriceData
 
 # (ticker, day) -> last unadjusted close on or before ``day``, or None when unknown.
 ReferenceClose = Callable[[str, date], Decimal | None]
+
+log = logging.getLogger(__name__)
+
+_UNCLASSIFIED = or_(
+    InsiderTransactionRow.plan_purchase.is_(None),
+    InsiderTransactionRow.offering_purchase.is_(None),
+    InsiderTransactionRow.foreign_security.is_(None),
+)
+
+
+def unclassified_purchases(db: Database, start: datetime, end: datetime) -> int:
+    """Code-P rows accepted in (start, end] stored before the footnote flags existed: the screen
+    cannot exclude them, so results over that window are not fully filtered."""
+    with db.session() as s:
+        n = s.scalar(
+            select(func.count())
+            .select_from(InsiderTransactionRow)
+            .where(
+                InsiderTransactionRow.accepted_at > start,
+                InsiderTransactionRow.accepted_at <= end,
+                InsiderTransactionRow.code == "P",
+                _UNCLASSIFIED,
+            )
+        )
+    return int(n or 0)
+
 
 SOURCE = "insider_cluster"
 _SENIOR = ("CEO", "CHIEF EXECUTIVE", "CFO", "CHIEF FINANCIAL", "PRESIDENT", "CHAIR")
@@ -145,6 +172,15 @@ def find_insider_clusters(
                 select(FilingRow.accession, FilingRow.url).where(FilingRow.accession.in_(chunk))
             ):
                 urls[acc] = url
+
+    filtering = p.exclude_plan_purchases or p.exclude_offering_purchases or p.exclude_foreign_securities
+    unclassified = sum(1 for r in rows if None in (r.plan_purchase, r.offering_purchase, r.foreign_security))
+    if filtering and unclassified:
+        log.warning(
+            "%d purchases in the window have no footnote flags (stored before they existed): "
+            "run `trader data reflag-insider`; until then they are not filtered",
+            unclassified,
+        )
 
     by_ticker: dict[str, list[InsiderTransactionRow]] = defaultdict(list)
     for r in rows:

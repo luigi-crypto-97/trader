@@ -21,41 +21,69 @@ from dataclasses import dataclass
 # Purchases made under an employee/compensation plan or reinvestment programme.
 _PLAN = re.compile(
     r"employee\s+(?:stock|share)\s+(?:purchase|ownership)"
-    r"|\bE?SPP\b|\bESOP\b"
-    r"|share\s+incentive\s+plan"
-    r"|incentive\s+(?:\w+\s+){0,2}plan"
-    r"|\bLTI\b|bonus\s+plan"
-    r"|dividend\s+reinvestment|\bDRIP\b"
-    r"|\b401\s*\(\s*k\s*\)"
-    r"|(?:retirement|savings|thrift)\s+plan"
-    r"|deferred\s+compensation"
-    r"|in\s+lieu\s+of\s+(?:\w+\s+){0,3}(?:cash|fees?|salary|compensation|retainer)",
+    r"|(?:stock|share)\s+purchase\s+plan|\bE?SPP\b|\bESOP\b|\bMSPP\b"
+    r"|share\s+incentive\s+plan|incentive\s+(?:\w+\s+){0,2}plan|\bLTI\b|bonus\s+plan"
+    r"|dividend\s+reinvestment|reinvest(?:ment|ed)?\s+(?:of\s+)?dividends?|dividends?\s+(?:were\s+)?reinvested"
+    r"|\bDRIP\b"
+    r"|\b401\s*\(\s*k\s*\)|(?:retirement|savings|thrift|profit[-\s]sharing)\s+plan"
+    r"|deferred\s+compensation|director(?:'s|s'|s)?\s+fees?|shareholding\s+association"
+    r"|in\s+lieu\s+of\s+(?:[\w'’]+\s+){0,4}(?:cash|fees?|salary|compensation|retainer)",
     re.IGNORECASE,
 )
+# Open-market buys inside a self-directed retirement or brokerage account are not plan purchases.
+_SELF_DIRECTED = re.compile(
+    r"self[-\s]directed|brokerage\s+(?:window|account)|ownership\s+guidelines?", re.IGNORECASE
+)
 
-# Purchases from the issuer in an offering rather than on the open market.
+# Purchases from the issuer in an offering, or negotiated outside the market.
 _OFFERING = re.compile(
     r"initial\s+public\s+offering|\bIPO\b"
-    r"|(?:underwritten|registered|follow[-\s]?on|secondary|best[-\s]efforts|direct)\s+"
-    r"(?:public\s+)?offering"
-    r"|public\s+offering|rights\s+offering"
-    r"|private\s+placement|\bPIPE\b"
-    r"|(?:securities|stock|share|subscription)\s+(?:purchase|subscription)\s+agreement"
-    r"|from\s+the\s+underwriters"
-    r"|directly\s+from\s+the\s+(?:issuer|company)",
+    r"|(?:underwritten|registered|follow[-\s]?on|secondary|best[-\s]efforts|direct|subscription|community"
+    r"|conversion|stock|at[-\s]the[-\s]market)\s+(?:public\s+)?offering"
+    r"|public\s+offering|rights\s+(?:offering|issue)|\bin\s+the\s+offering\b"
+    r"|private\s+placement|privately\s+negotiated|\bplacing\b"
+    r"|(?:securities|stock|share|unit)\s+(?:purchase|subscription)\s+agreement|subscription\s+agreement"
+    r"|\bpurchase\s+agreement|from\s+the\s+underwriters|directed\s+share\s+program"
+    r"|(?:purchas\w*|acquir\w*|bought|subscrib\w*)\s+(?:\S+\s+){0,8}?from\s+the\s+(?:issuer|company)\b",
+    re.IGNORECASE,
+)
+_PIPE = re.compile(r"\bPIPE\b")  # upper case only: "Northwest Pipe Company" is an issuer name
+# "purchased in the open market after the IPO" is an open-market purchase.
+_OPEN_MARKET = re.compile(r"open[-\s]market", re.IGNORECASE)
+
+# Statements about the position, not about this purchase ("Includes 412 shares acquired under the
+# ESPP since the last report"): filers sometimes attach them to the title or the share amount.
+_HOLDINGS = re.compile(
+    r"^\W*(?:this\s+(?:amount|number)\s+|the\s+(?:amount|number)\s+of\s+\w+\s+(?:reported\s+)?)?"
+    r"(?:includes|balance)\b"
+    r"|\bincludes?\s+(?:an?\s+(?:aggregate|total)\s+of\s+)?[\d,.]+\s+(?:shares|units|securities)",
     re.IGNORECASE,
 )
 
-# A price translated from a foreign currency: the trade was not in the US-listed security in USD.
+# A price in (or translated from) a foreign currency: not the US-listed security in USD, or a value
+# that may be wrong by the exchange rate. A currency alone (e.g. "nominal value EUR 0.01") is not.
 _CONVERSION = re.compile(r"translat|convert|conversion|exchange\s+rate|rate\s+of\s+exchange", re.IGNORECASE)
+_PRICE_WORD = re.compile(r"price|purchas|bought|paid|cost", re.IGNORECASE)
 _FOREIGN_CURRENCY = re.compile(
-    r"\b(?:GBP|EUR|JPY|CHF|TWD|NTD|HKD|CNY|RMB|CAD|AUD|INR|KRW|SEK|NOK|DKK|ILS|NIS|BRL|MXN|SGD|ZAR)\b"
-    r"|(?<![A-Za-z])(?:NT|HK|A|C|S|R)\$|£|€|¥|₩|₪|₹"  # not the "S$" inside "US$"
-    r"|\b(?:new\s+taiwan|hong\s+kong|canadian|australian|singapore)\s+dollars?"
-    r"|\beuros?\b|pounds?\s+sterling|\byen\b|swiss\s+francs?|renminbi|\byuan\b|rupees?"
-    r"|korean\s+won|\bkronor\b|\bkroner\b|shekels?|\breais\b|mexican\s+pesos?",
+    r"\b(?:GBP|GBX|EUR|JPY|CHF|TWD|NTD|HKD|CNY|RMB|CAD|AUD|NZD|INR|KRW|SEK|NOK|DKK|ILS|NIS|BRL|MXN|SGD|ZAR)\b"
+    r"|(?<![A-Za-z])(?:NT|HK|A|AU|C|CA|CDN|NZ|S|R)\$|£|€|¥|₩|₪|₹"  # not the "S$" inside "US$"
+    r"|\b(?:taiwan|hong\s+kong|canadian|australian|new\s+zealand|singapore)\s+dollars?"
+    r"|\beuros?\b|pounds?\s+sterling|\bpence\b|\byen\b|swiss\s+francs?|renminbi|\byuan\b|rupees?"
+    r"|korean\s+won|\bkronor\b|\bkroner\b|shekels?|\breais\b|brazilian\s+real\b|mexican\s+pesos?",
     re.IGNORECASE,
 )
+
+
+def _plan(text: str) -> bool:
+    return bool(_PLAN.search(text)) and not _SELF_DIRECTED.search(text)
+
+
+def _offering(text: str) -> bool:
+    return bool(_OFFERING.search(text) or _PIPE.search(text)) and not _OPEN_MARKET.search(text)
+
+
+def _foreign_price(text: str) -> bool:
+    return bool(_FOREIGN_CURRENCY.search(text)) and bool(_CONVERSION.search(text) or _PRICE_WORD.search(text))
 
 
 @dataclass(frozen=True)
@@ -65,8 +93,8 @@ class PurchaseFlags:
     # Bought from the issuer in an offering (IPO, underwritten/registered/best-efforts offering,
     # private placement, PIPE, rights offering) or under a negotiated purchase agreement.
     offering_purchase: bool = False
-    # Price translated from a foreign currency, or the issuer's home-market line (not the
-    # US-listed security): shares and price are not comparable with the US listing (e.g. ADS ratio).
+    # Price in or translated from a foreign currency, or the issuer's home-market line (not the
+    # US-listed security): shares, price or value may not match the US listing (ADS ratio, FX).
     foreign_security: bool = False
 
     @property
@@ -117,11 +145,11 @@ def classify_footnotes(
     ``2330.TW``); a security title that names it as a whole token is the foreign line, not the US
     listing (``us_symbol``).
     """
-    joined = [t for t in texts if t]
-    foreign_line = _names_foreign_line(security_title, foreign_symbol, us_symbol)
+    notes = [t for t in texts if t]
+    about_this_purchase = [t for t in notes if not _HOLDINGS.search(t)]
     return PurchaseFlags(
-        plan_purchase=any(_PLAN.search(t) for t in joined),
-        offering_purchase=any(_OFFERING.search(t) for t in joined),
-        foreign_security=foreign_line
-        or any(_CONVERSION.search(t) and _FOREIGN_CURRENCY.search(t) for t in joined),
+        plan_purchase=any(_plan(t) for t in about_this_purchase),
+        offering_purchase=any(_offering(t) for t in about_this_purchase),
+        foreign_security=_names_foreign_line(security_title, foreign_symbol, us_symbol)
+        or any(_foreign_price(t) for t in notes),
     )

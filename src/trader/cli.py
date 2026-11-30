@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -520,7 +520,12 @@ def data_prices(start: str, end: str) -> None:
 
 
 @data_app.command("insider-history")
-def data_insider_history(quarters: Annotated[list[str], typer.Argument(help="es. 2025q1 2025q2")]) -> None:
+def data_insider_history(
+    quarters: Annotated[list[str], typer.Argument(help="es. 2025q1 2025q2")],
+    refresh_flags: Annotated[
+        bool, typer.Option(help="Ricalcola dalle note i flag delle righe già caricate da questi archivi")
+    ] = False,
+) -> None:
     """Carica gli archivi trimestrali SEC dei Form 4 nel database di ricerca."""
     from trader.data.edgar.client import EdgarClient
     from trader.data.edgar.datasets import download_quarter, load_quarter
@@ -533,7 +538,9 @@ def data_insider_history(quarters: Annotated[list[str], typer.Argument(help="es.
     client = EdgarClient(s.sec_user_agent)
     db = Database(s.research_db_url)
     for q in quarters:
-        report = load_quarter(db, download_quarter(client, q.lower(), s.form345_cache_dir))
+        report = load_quarter(
+            db, download_quarter(client, q.lower(), s.form345_cache_dir), refresh_flags=refresh_flags
+        )
         _out(report.__dict__)
 
 
@@ -581,6 +588,7 @@ def research_insider(
     from trader.data.prices import PriceCache
     from trader.db import Database
     from trader.research.insider_study import StudyConfig, default_variants, render_markdown, run_study
+    from trader.signals.insider import unclassified_purchases
 
     _setup_logging()
     s = Settings()
@@ -609,6 +617,14 @@ def research_insider(
         chosen=chosen,
     )
     results["footnote_filters"] = footnote_filters
+    window_start = datetime.combine(cfg.start - timedelta(days=31), datetime.min.time(), tzinfo=UTC)
+    window_end = datetime.combine(cfg.end + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
+    results["unclassified_purchases"] = unclassified_purchases(db, window_start, window_end)
+    if footnote_filters and results["unclassified_purchases"]:
+        typer.echo(
+            f"ATTENZIONE: {results['unclassified_purchases']} acquisti P senza flag delle note nel periodo: "
+            "i filtri non si applicano a loro (vedi RUNBOOK, reflag)."
+        )
     out.parent.mkdir(parents=True, exist_ok=True)
     json_out.parent.mkdir(parents=True, exist_ok=True)
     json_out.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")

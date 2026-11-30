@@ -396,3 +396,12 @@ def test_redownloaded_range_drops_splits_removed_at_source(tmp_path: Path) -> No
     cache.write_splits([wrong], date(2025, 1, 1), date(2025, 6, 30))
     cache.write_splits([], date(2025, 1, 1), date(2025, 6, 30))  # source no longer reports it
     assert set(cache.read_splits(date(2024, 12, 2), date(2025, 6, 1))) == {"KEEP"}
+
+
+def test_fixed_variant_must_exist(tmp_path: Path) -> None:
+    db = Database(f"sqlite:///{tmp_path / 'fx.sqlite'}")
+    cfg = StudyConfig(start=DAYS[0], end=DAYS[30], split=DAYS[0], horizons=(5,), primary_horizon=5)
+    with pytest.raises(ValueError, match="unknown variant"):
+        run_study(default_variants(db), DAYS, prices_fixture(), cfg, chosen="Z")
+    results = run_study(default_variants(db), DAYS, prices_fixture(), cfg, chosen="C")
+    assert results["chosen_variant"] == "C" and "fixed in advance" in results["selection_rule"]
