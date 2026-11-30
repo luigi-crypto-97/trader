@@ -391,8 +391,9 @@ def _start_runtime(sleep: Any = time.sleep, build: Any = None) -> Runtime:
             return build()  # type: ignore[no-any-return]
         except (BrokerError, ConnectionError, TimeoutError) as exc:
             log.warning(
-                "broker non raggiungibile (%s): riprovo tra %ss (IB Gateway in avvio o login in corso?)",
+                "broker non raggiungibile (%s: %s): riprovo tra %ss (IB Gateway in avvio o login in corso?)",
                 type(exc).__name__,
+                str(exc)[:200],
                 START_RETRY_SECONDS,
             )
             sleep(START_RETRY_SECONDS)

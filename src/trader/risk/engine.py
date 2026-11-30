@@ -270,7 +270,7 @@ class RiskEngine:
         )
 
     def _fresh_ref(self, quote: Quote | None, now: datetime) -> Decimal | None:
-        if quote is None:
+        if quote is None or quote.delayed:
             return None
         age = (now - quote.ts).total_seconds()
         if not 0 <= age <= self.limits.max_quote_age_seconds:

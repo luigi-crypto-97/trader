@@ -107,7 +107,8 @@ class IbkrBroker:
         try:
             from ib_async import IB
         except ImportError as exc:  # pragma: no cover - optional dependency
-            raise BrokerError("ib_async not installed: uv sync --extra ibkr") from exc
+            # Configuration problem, not a connection one: not retried at start-up.
+            raise RuntimeError("ib_async not installed: uv sync --extra ibkr") from exc
         ib = IB()
         ib.connect(host, port, clientId=client_id, account=account or "", timeout=15)
         ib.reqMarketDataType(market_data_type)

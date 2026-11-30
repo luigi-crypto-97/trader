@@ -63,9 +63,10 @@ if [ -z "$TRADER_TELEGRAM_CHAT_ID" ]; then
         id="$(printf '%s' "$resp" | grep -o '"chat":{"id":[0-9]*' | head -1 | grep -o '[0-9]*$' || true)"
         name="$(printf '%s' "$resp" | grep -o '"first_name":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
         if [ -n "$id" ]; then
-            read -r -p "Messaggio ricevuto da '${name:-?}' (chat $id). È la tua chat? [S/n] " ok
-            case "${ok:-S}" in
-                [nN]*) die "Chat non confermata: nessun altro deve scrivere al bot. Rilancia lo script.";;
+            read -r -p "Messaggio ricevuto da '${name:-?}' (chat $id). È la tua chat? [s/N] " ok
+            case "${ok:-N}" in
+                [sSyY]*) ;;
+                *) die "Chat non confermata: nessun altro deve scrivere al bot. Rilancia lo script.";;
             esac
             TRADER_TELEGRAM_CHAT_ID="$id"
             break

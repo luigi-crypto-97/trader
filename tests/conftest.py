@@ -23,6 +23,14 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(skip)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests never read the developer's .env (secrets, private settings)."""
+    from trader.config import Settings
+
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
+
+
 @pytest.fixture
 def now() -> datetime:
     return NOW

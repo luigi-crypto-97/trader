@@ -233,8 +233,9 @@ def test_time_based_exit(env) -> None:  # type: ignore[no-untyped-def]
 
 def test_auto_mode_requires_explicit_opt_in() -> None:
     with pytest.raises(ValueError):
-        Settings(approval_mode="auto", allow_auto_execution=False)
-    assert Settings(approval_mode="auto", allow_auto_execution=True).approval_mode == "auto"
+        Settings(_env_file=None, approval_mode="auto", allow_auto_execution=False)  # type: ignore[call-arg]
+    opted_in = Settings(_env_file=None, approval_mode="auto", allow_auto_execution=True)  # type: ignore[call-arg]
+    assert opted_in.approval_mode == "auto"
 
 
 # ------------------------------------------------------------ simulated broker
@@ -623,3 +624,25 @@ def test_exit_with_delayed_data_goes_out_at_market(env) -> None:  # type: ignore
     assert report.exits == 1
     sells = [o for o in broker.orders.values() if o.request.side is Side.SELL]
     assert len(sells) == 1 and sells[0].request.order_type is OrderType.MARKET
+
+
+@pytest.mark.parametrize(
+    ("age_minutes", "delayed", "expected"),
+    [(0, False, OrderType.LIMIT), (20, False, OrderType.MARKET), (0, True, OrderType.MARKET)],
+)
+def test_exit_order_type_follows_quote_quality(
+    env, age_minutes: int, delayed: bool, expected: OrderType
+) -> None:  # type: ignore[no-untyped-def]
+    system, broker, clock, _ = env
+    sig = make_signal()
+    system.submit_signal(sig)
+    system.run_cycle()
+    system.decide(sig.id, approve=True, actor="tester")
+    system.run_cycle()
+    stop = D(system.status()["positions"]["ACME"]["exit_plan"]["stop_price"])
+    clock.advance(minutes=30)
+    q = quote("ACME", str(stop - 1), clock.now - timedelta(minutes=age_minutes))
+    broker.set_quote(q.model_copy(update={"delayed": delayed}))
+    assert system.run_cycle().exits == 1
+    (sell,) = [o for o in broker.orders.values() if o.request.side is Side.SELL]
+    assert sell.request.order_type is expected

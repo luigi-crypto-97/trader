@@ -307,3 +307,17 @@ def test_cooldown_ignores_signals_from_the_future(tmp_path: Path) -> None:
             )
         )
     assert [s.ticker for s in find_insider_clusters(db, NOW)] == ["ACME"]
+
+
+def test_default_variants_pin_original_parameters(tmp_path: Path) -> None:
+    from trader.research.insider_study import default_variants
+
+    db = db_at(tmp_path)
+    # A cluster that is weeks old and partly bought in an offering: the original study counted it,
+    # the filtered re-run must not.
+    _pair(db, "OLD", NOW - timedelta(days=10))
+    _flag(db, "OLD-2", offering_purchase=True)
+    original = {v.name: v for v in default_variants(db)}
+    filtered = {v.name: v for v in default_variants(db, filtered=True)}
+    assert [s.ticker for s in original["A"].generator(NOW)] == ["OLD"]
+    assert filtered["A"].generator(NOW) == []
