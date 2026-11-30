@@ -55,6 +55,16 @@ sedute −0,08% contro SPY; portafoglio da 1.000 USD −16,3% contro SPY −4,2%
 Il portafoglio perde anche quando il segnale è neutro: lo stop al 10% su titoli piccoli e volatili
 chiude in perdita la maggior parte delle operazioni.
 
+## Pulizia dei Form 4 (30/11/2026)
+
+Dal 30/11/2026 il segnale esclude gli acquisti P fatti tramite piani per dipendenti, quelli fatti
+in offerte dell'emittente e quelli su titoli esteri (vedi
+[fase2-filtri-form4.md](fase2-filtri-form4.md)). Ho rieseguito lo studio sugli stessi dati, con e
+senza filtri: il 4–8% degli eventi esce, ma nessun risultato cambia nella sostanza. Variante C,
+fuori campione, 20 sedute: +0,66% → +0,71%, t mensile 0,32 in entrambi i casi. **Esito
+confermato.** L'ipotesi dichiarata resta invariata; definizione e classificatore sono fissati
+nell'addendum di [fase2-holdout.md](fase2-holdout.md).
+
 ## Raccomandazione
 
 1. **Non** passare alla fase 3 con questo segnale.
