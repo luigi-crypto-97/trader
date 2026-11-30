@@ -169,6 +169,11 @@ def test_mcp_insider_activity_exposes_flags_not_footnote_text(tmp_path: Path) ->
     ipo = next(r for r in rows if r["code"] == "P")
     assert ipo["offering_purchase"] is True and ipo["plan_purchase"] is False
     assert "initial public offering" not in json.dumps(rows).lower()
+    with lab.db.session() as s:
+        for r in s.query(InsiderTransactionRow):
+            r.plan_purchase = None  # stored before the flags existed
+    rows = call(build_server(lab), "insider_activity", {"ticker": "EXBO", "days": 730})
+    assert all(r["plan_purchase"] is None for r in rows)
 
 
 # --------------------------------------------------------------------- CLI
