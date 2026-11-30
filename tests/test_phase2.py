@@ -396,3 +396,22 @@ def test_redownloaded_range_drops_splits_removed_at_source(tmp_path: Path) -> No
     cache.write_splits([wrong], date(2025, 1, 1), date(2025, 6, 30))
     cache.write_splits([], date(2025, 1, 1), date(2025, 6, 30))  # source no longer reports it
     assert set(cache.read_splits(date(2024, 12, 2), date(2025, 6, 1))) == {"KEEP"}
+
+
+def test_phase2_limits_pin_the_original_study() -> None:
+    from trader.config import RiskLimits
+    from trader.research.insider_study import phase2_limits
+
+    today = RiskLimits(
+        capital_cap=D("1000"), risk_per_trade_pct=D("0.02"), max_stop_loss_pct=D("0.25"), restricted=["X"]
+    )
+    old = phase2_limits(today)
+    assert (old.capital_cap, old.risk_per_trade_pct, old.max_stop_loss_pct) == (None, D("0.01"), D("0.20"))
+    assert old.restricted == ("X",)  # everything else carried over
+
+
+def test_default_variants_are_pinned_to_the_original_rules(tmp_path: Path) -> None:
+    db = Database(f"sqlite:///{tmp_path / 'v.sqlite'}")
+    names = [v.name for v in default_variants(db)]
+    assert names == ["A", "B", "C", "D"]
+    assert [v.name for v in default_variants(db, filtered=True)] == names

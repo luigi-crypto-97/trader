@@ -755,7 +755,13 @@ def research_insider(
     from trader.backtest.engine import replay_signals
     from trader.data.prices import PriceCache
     from trader.db import Database
-    from trader.research.insider_study import StudyConfig, default_variants, render_markdown, run_study
+    from trader.research.insider_study import (
+        StudyConfig,
+        default_variants,
+        phase2_limits,
+        render_markdown,
+        run_study,
+    )
 
     _setup_logging()
     s = Settings()
@@ -778,7 +784,7 @@ def research_insider(
         trading_days,
         prices,
         cfg,
-        limits=s.risk_limits(),
+        limits=phase2_limits(s.risk_limits()),  # limits of the original study, for reproducibility
         splits=cache.read_splits(trading_days[0], trading_days[-1]),
         timed_by_variant=timed,
     )

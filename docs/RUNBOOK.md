@@ -122,7 +122,7 @@ uv run trader data insider-history 2024q4 2025q1 2025q2 2025q3 2025q4 2026q1   #
 uv run trader data insider-flags 2024q4 2025q1 2025q2 2025q3 2025q4 2026q1     # note sugli acquisti
 uv run trader ingest refresh-flags --research --days 0                         # note per i dati del feed
 uv run trader data prices 2024-12-02 2026-11-24                                # prezzi giornalieri
-uv run trader research insider 2024-12-02 2026-03-31 --split 2025-08-01        # studio + report
+uv run trader research insider 2024-12-02 2026-05-22 --split 2025-08-01        # studio + report
 ```
 
 Prezzi da **Massive** (ex Polygon.io), piano gratuito: 5 richieste al minuto, circa 2 anni di

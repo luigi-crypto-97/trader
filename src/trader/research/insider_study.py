@@ -208,6 +208,19 @@ def report_block(
     return out
 
 
+# Risk limits that differ today from those in force when the phase 2 study ran (25/11/2026): the
+# 1,000 USD portfolio of the study is always simulated with these, so the report stays reproducible.
+PHASE2_LIMIT_OVERRIDES: dict[str, object] = {
+    "risk_per_trade_pct": Decimal("0.01"),
+    "max_stop_loss_pct": Decimal("0.20"),
+    "capital_cap": None,
+}
+
+
+def phase2_limits(current: RiskLimits) -> RiskLimits:
+    return RiskLimits.model_validate(current.model_dump() | PHASE2_LIMIT_OVERRIDES)
+
+
 @dataclass(frozen=True)
 class Variant:
     name: str
