@@ -90,7 +90,9 @@ vedere i risultati: non aggiungere varianti dopo averli visti.
 
 Opzioni dello studio: `--no-footnote-filters` riproduce i risultati anteriori al 30/11/2026, cioè
 senza escludere gli acquisti P da piani per dipendenti, offerte dell'emittente e titoli esteri.
-`--chosen C` fissa la variante per un periodo di verifica, senza nuova selezione.
+`--chosen C` fissa la variante per un periodo di verifica, senza nuova selezione. Per rieseguire
+su dati già studiati usa sempre `--chosen C` e un `--out`/`--json-out` diverso: quelli predefiniti
+sovrascrivono il report pubblicato `docs/research/fase2-insider.md`.
 
 ### Flag degli acquisti dalle note dei Form 4 (dal 30/11/2026)
 
@@ -119,9 +121,25 @@ nei cluster. Procedura dopo l'aggiornamento:
    uv run trader reject <id> --note "acquisti da piano/IPO/titolo estero (note Form 4)"
    ```
 
-Il database di ricerca è più rapido da ricostruire: cancella `var/research.sqlite` e rilancia
-`trader data insider-history ...`. Gli archivi in `var/cache/form345/` sono già scaricati. Dal
-2026q2 la SEC pubblica gli archivi in una cartella diversa, che il downloader prova da solo.
+Database di ricerca: **non cancellarlo**. Contiene i filing presi dal feed EDGAR con l'orario di
+accettazione esatto, e gli archivi trimestrali li riporterebbero con l'orario di fine giornata.
+I flag si aggiornano sul posto, in due passi:
+
+```bash
+uv run trader data insider-history 2024q4 2025q1 2025q2 2025q3 2025q4 2026q1 2026q2 2026q3 --refresh-flags
+```
+
+```bash
+uv run trader data reflag-insider --research --days 240
+```
+
+- Il primo passo ricalcola i flag delle righe caricate dagli archivi, senza rete (gli archivi in
+  `var/cache/form345/` sono già scaricati).
+- Il secondo rilegge dal feed i filing degli acquisti P; scegli `--days` in modo da coprire il
+  periodo del feed.
+
+Lo studio avvisa se nel periodo restano acquisti senza flag. Dal 2026q2 la SEC pubblica gli
+archivi in una cartella diversa, che il downloader prova da solo.
 
 ## 9. Fisco (bozza)
 

@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from decimal import Decimal
 
 from sqlalchemy import select
 
@@ -40,6 +41,17 @@ class IngestReport:
     errors: list[str] = field(default_factory=list)
     download_errors: int = 0  # transient: worth retrying (parse errors are permanent)
     deferred: int = 0  # not attempted because the deadline passed (picked up next time)
+
+
+_AMOUNT_TOLERANCE = Decimal("0.01")
+
+
+def _same_amount(a: Decimal | None, b: Decimal | None) -> bool:
+    """The SEC data sets round amounts (9676.539 -> 9676.54): rows loaded from them must still
+    match the filing they came from."""
+    if a is None or b is None:
+        return a is b
+    return abs(a - b) <= _AMOUNT_TOLERANCE
 
 
 @dataclass
@@ -184,8 +196,9 @@ class EdgarIngestor:
         """Re-derive the footnote flags of stored code-P rows accepted after ``since`` by reading
         their filings again (rows stored before the flags existed read False).
 
-        Rows are matched to the re-parsed transactions by content (code, date, shares, price),
-        not by position: the quarterly data sets number transactions in their own order.
+        Rows are matched to the re-parsed transactions by content (code, date, ownership, shares and
+        price within 0.01), not by position: the quarterly data sets number transactions in their
+        own order and round amounts.
         """
         report = ReflagReport()
         with self.db.session() as s:
@@ -237,10 +250,9 @@ class EdgarIngestor:
                         if t.code == r.code
                         and t.acquired_disposed == r.acquired_disposed
                         and t.transaction_date == r.transaction_date
-                        and t.shares == r.shares
-                        and t.price == r.price
                         and t.direct == r.direct
-                        and t.shares_owned_after == r.shares_owned_after
+                        and _same_amount(t.shares, r.shares)
+                        and _same_amount(t.price, r.price)
                     ),
                     None,
                 )

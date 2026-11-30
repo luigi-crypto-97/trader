@@ -595,3 +595,26 @@ def test_reflag_matches_identical_rows_one_to_one(tmp_path: Path) -> None:
     client = EdgarClient("test-suite research", http=httpx.Client(transport=httpx.MockTransport(handler)))
     report = EdgarIngestor(client, db, clock=lambda: NOW).reflag_purchases(NOW - timedelta(days=30))
     assert report.rows_checked == 2 and report.rows_changed == 2 and report.unmatched == 0
+
+
+def test_reflag_matches_rows_loaded_from_rounded_data_sets(tmp_path: Path) -> None:
+    """The SEC data sets round amounts; reflagging their rows from the XML must still match them,
+    and picks up footnotes the data sets have no column for (the LTI note on the transaction code)."""
+    db = db_at(tmp_path)
+    load_quarter(db, plan_fixture_zip(tmp_path / "2026q4_form345.zip"))
+    with db.session() as s:
+        for r in s.scalars(select(InsiderTransactionRow)):
+            r.plan_purchase = r.offering_purchase = r.foreign_security = None
+    acc = "0009100001-26-000001"
+    xml = fixture_xml("form4_plan_purchase.xml").replace("<value>41.00</value>", "<value>41.004</value>")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        ok = request.url.path.endswith(f"/{acc}.txt")
+        return httpx.Response(200, text=submission(xml, acc)) if ok else httpx.Response(404)
+
+    client = EdgarClient("test-suite research", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    report = EdgarIngestor(client, db, clock=lambda: NOW).reflag_purchases(NOW - timedelta(days=30))
+    assert report.rows_checked == 3 and report.unmatched == 0 and not report.errors
+    with db.session() as s:
+        rows = list(s.scalars(select(InsiderTransactionRow).order_by(InsiderTransactionRow.seq)))
+    assert [r.plan_purchase for r in rows] == [True, True, False]

@@ -64,8 +64,8 @@ quelle sulle posizioni successive):
   emittente estero. Dal 18/03/2026 anche amministratori e dirigenti degli emittenti esteri privati
   (FPI) depositano i Form 4 (Holding Foreign Insiders Accountable Act, in vigore dal 18/03/2026;
   fonte: pagina della Division of Corporation Finance della SEC sull'HFIA Act, regole finali
-  Rel. 34-104903 del 27/02/2026). Il filtro mantiene l'universo comparabile con quello dello
-  studio, che è quasi tutto anteriore a quella data.
+  Rel. 34-104903 del 27/02/2026). ~~Il filtro mantiene l'universo comparabile con quello dello
+  studio~~: affermazione errata, vedi la rettifica qui sotto.
 
 **Decisione sull'ipotesi dichiarata.** L'ipotesi resta identica: segnale C (2+ insider, almeno
 500.000 USD, finestra di 30 giorni), 60 sedute, solo stop catastrofico −25%, confronto con IWM.
@@ -79,3 +79,45 @@ osservati, non dai rendimenti, e nessun rendimento dei nuovi dati è stato ancor
 filtri (`--footnote-filters` / `--no-footnote-filters`) solo per misurare l'effetto della pulizia.
 Qualunque sia il risultato, non cambia né l'ipotesi né il criterio. Non si scelgono varianti né
 soglie su quei dati.
+
+### Rettifica 30/11/2026, dopo le revisioni quant e rischio e prima di leggere il periodo di verifica
+
+**Universo.** Il filtro sui titoli esteri è una scelta di definizione, non garantisce la
+comparabilità. Il segnale conta solo acquisti del titolo quotato negli USA in dollari. Questo ha
+due effetti, dichiarati qui:
+
+- dal 18/03/2026 entrano gli acquisti in USD di ADS fatti da insider di emittenti esteri (FPI).
+  È un effetto della legge, non del filtro;
+- escono gli acquisti su mercati esteri di emittenti USA quotati anche all'estero, che erano
+  nell'universo dello studio. Prima del 18/03/2026 sono 64 acquisti P su 30.601 (14 emittenti, tra
+  cui AMRZ su SIX, IAUX e CGC su TSX, LNW e RCEL su ASX, THRM e IMUX in euro, DIS in NZD). Il
+  prezzo di alcuni non è nemmeno convertito in dollari (CGC: "Price is expressed in Canadian
+  dollars"), quindi il loro controvalore in USD è sbagliato.
+
+**Classificatore congelato.** Le regole sono in `src/trader/data/edgar/footnotes.py` al commit
+`5d7e4eb`, sha256 `4008f3323cbaed3830d01bb21926fbc7dafa99bbd7f5b9db295136e912733814`. Sono state
+scritte leggendo testi di note (2026q1, che cade nel periodo fuori campione dello studio) e le
+formulazioni di prova del revisore, senza usare rendimenti.
+
+- Prima delle correzioni chieste dalla revisione avevo già visto i risultati del periodo principale
+  con la prima versione delle regole. Le correzioni riguardano solo la precisione delle formulazioni.
+- Il periodo di verifica (giu–nov 2026) è letto solo con la versione congelata.
+- Ogni modifica successiva alle regole va riportata come analisi di sensibilità, non sostituisce la
+  versione congelata.
+
+Precisione misurata su campioni casuali del 2026q3, controllati a mano:
+
+| Flag | Campione | Esito |
+|---|---|---|
+| Offerte | 22/22 | Non acquisti sul mercato |
+| Piani | 19/22 | Acquisti da piano; 3 ambigui |
+| Esteri | 22/22 | Acquisti in valuta estera; 4 sono emittenti USA quotati anche all'estero |
+
+**Altri parametri fissati ora:**
+
+- il controllo di scostamento dal prezzo di chiusura (`max_price_deviation`) resta **spento**
+  per l'ipotesi: il sistema di produzione non ha una fonte di prezzi storici;
+- nel periodo di valutazione non devono esserci acquisti non classificati (righe con flag NULL).
+  Se ce ne sono, prima si esegue il reflag;
+- sul periodo di verifica si riportano C con e senza filtri. Il risultato principale è quello con
+  i filtri.
