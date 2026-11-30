@@ -2,14 +2,17 @@
 
 Data: 30/11/2026 · Classificatore congelato: commit `5d7e4eb` (vedi
 [addendum in fase2-holdout.md](fase2-holdout.md#addendum-30112026--pulizia-dei-form-4-dichiarata-prima-di-rieseguire-lo-studio))
-· Dati: `var/research/` (non versionati)
+· Dati: ricostruiti in una sessione cloud temporanea (vedi "Dati" e "Riproduzione")
 
 ## Esito
 
 **I risultati non cambiano nella sostanza.** Escludere gli acquisti P da piani per dipendenti,
-offerte dell'emittente e titoli esteri toglie il 4–8% degli eventi. Nessuna variante, in nessun
-periodo, arriva vicino a un t mensile di 2. La variante C resta la scelta in campione con e senza
-filtri. La conclusione negativa della fase 2 resta valida. L'ipotesi dichiarata il 25/11/2026 non
+offerte dell'emittente e titoli esteri toglie il 4–8% degli eventi.
+
+- Nessuna variante arriva a un t mensile di +2 a 20 o 60 sedute, con o senza filtri.
+- La più vicina è D fuori campione a 20 sedute (t 1,8). D non è la variante scelta e non è
+  significativa, considerando 4 varianti × 2 orizzonti × 3 periodi.
+- La variante C resta la scelta in campione, con e senza filtri. La conclusione negativa della fase 2 resta valida. L'ipotesi dichiarata il 25/11/2026 non
 cambia e si valuta solo sui dati futuri.
 
 ## Cosa cambia nel segnale
@@ -34,6 +37,9 @@ acquisto vero.
   - 8 archivi trimestrali SEC (2024q4–2026q3, 339.549 Form 4);
   - feed EDGAR dall'1/10 al 24/11/2026 (circa 48.000 filing; 1 non disponibile presso la SEC, 404);
   - prezzi Massive non rettificati dal 2/12/2024 al 24/11/2026.
+- **Database originale non toccato:** questa sessione cloud partiva da un clone senza `var/`, quindi
+  il database di ricerca è stato costruito da zero. Quello usato per i report pubblicati, sulla
+  macchina locale, non è stato modificato: i numeri pubblicati restano riproducibili lì.
 - **Dove sono i nuovi archivi:** dal 2026q2 la SEC li pubblica in una cartella diversa. Prima il
   downloader li considerava "non ancora pubblicati".
 - **Verifica di riproducibilità, periodo principale:** senza filtri il risultato coincide con il
@@ -41,9 +47,9 @@ acquisto vero.
   - eventi entro ±2 per variante;
   - C fuori campione a 20 sedute: +0,66% (t 0,32) contro +0,67% (t 0,34).
 
-  Il portafoglio da 1.000 USD fuori campione differisce: −6,5% contro −11,2%. Motivo: aprile e
-  maggio 2026 ora vengono dagli archivi (disponibilità a fine giornata), non dal feed, e il
-  portafoglio dipende dall'ordine delle operazioni.
+  Il portafoglio da 1.000 USD fuori campione differisce: −6,5% contro −11,2%. Probabile motivo,
+  non verificato: aprile e maggio 2026 ora vengono dagli archivi (disponibilità a fine giornata),
+  non dal feed, e il portafoglio dipende dall'ordine delle operazioni.
 - **Periodo di verifica non confrontabile con quello pubblicato:** senza filtri C ha 238 eventi
   contro i 200 di [fase2-holdout.md](fase2-holdout.md). Motivo: giugno–settembre ora vengono dagli
   archivi, che includono tutti i filing con un simbolo, invece che dal feed, che usa solo la
@@ -141,11 +147,34 @@ Il controllo `max_price_deviation` esiste già nel codice ma è spento: in produ
 fonte di prezzi storici. Usarlo nel segnale sarebbe una nuova ipotesi, da dichiarare prima di
 guardare i dati.
 
+## Ordine degli eventi (30/11/2026, UTC)
+
+| Ora | Evento |
+|---|---|
+| 16:46 | Esecuzione sul periodo di verifica con la versione **non congelata** del classificatore. Risultati mai letti, sostituiti dai successivi |
+| 16:49 | Classificatore congelato (commit `5d7e4eb`) |
+| 17:11:00–17:11:34 | Esecuzione sul periodo di verifica con la versione congelata |
+| 17:11:38 | Commit della rettifica dell'addendum (`224e78d`) |
+| dopo le 17:11:38 | Lettura dei risultati. La nota è committata alle 17:16 (`6ab3d96`) |
+
+L'ordine è attestato dagli orari dei commit e dei file. Che i risultati siano stati letti dopo il
+congelamento è una mia dichiarazione: non è verificabile in modo indipendente.
+
 ## Limiti
 
-- Il classificatore usa espressioni regolari. La precisione misurata su campioni del 2026q3 è
-  riportata nell'addendum. Le note ambigue esistono, per esempio i piani di acquisto per il
-  management eseguiti sul mercato.
+- **Precisione misurata, richiamo no.** Il classificatore usa espressioni regolari. La precisione
+  è misurata su campioni del 2026q3 (vedi addendum): 22/22 dà un limite inferiore al 95% di circa
+  l'85%. Il richiamo, cioè quanti acquisti non marcati andrebbero marcati, non è misurato.
+- **Contaminazioni note dopo i filtri:** azioni privilegiate registrate sul simbolo delle ordinarie
+  (MSTR, HBAN, TCBI), un prezzo errato (BRBR), ADS senza nota di cambio (ASR).
+- **Piccole regressioni dei veti, da trattare come analisi di sensibilità:**
+  - "open market" annulla il flag di offerta anche quando è negato ("not in an open market
+    transaction");
+  - "brokerage account" annulla il flag di piano anche nelle note ESPP che lo citano;
+  - una valuta più la parola "price" può marcare righe ADS la cui nota cita il valore nominale in
+    valuta estera.
+
+  Nei campioni del 2026q3 questi casi sono rari.
 - Gli archivi SEC arrotondano gli importi e non hanno la colonna delle note sul codice della
   transazione né il simbolo estero. Per questo i filing del feed (XML) sono classificati con un
   po' più di informazione di quelli degli archivi.
@@ -177,5 +206,26 @@ uv run trader research insider 2026-05-23 2026-11-24 --split 2026-05-23 --chosen
 uv run trader research insider 2026-05-23 2026-11-24 --split 2026-05-23 --chosen C --no-footnote-filters --out var/research/hold_off.md --json-out var/research/hold_off.json
 ```
 
-Il feed dall'1/10 al 24/11/2026 è stato caricato con `EdgarIngestor.ingest_day` (solo Form 4) nel
-database di ricerca.
+Il feed dall'1/10 al 24/11/2026 è stato caricato nel database di ricerca con questo script (solo
+Form 4, 8 download in parallelo entro il limite SEC). Usa la mappa CIK → ticker NYSE/Nasdaq del
+giorno di caricamento, il 30/11/2026, non quella del giorno del filing:
+
+```python
+from datetime import date, timedelta
+from trader.config import Settings
+from trader.data.edgar.client import EdgarClient
+from trader.data.edgar.ingest import EdgarIngestor
+from trader.db import Database
+
+s = Settings()
+ing = EdgarIngestor(EdgarClient(s.sec_user_agent, max_rps=9), Database(s.research_db_url), workers=8)
+tickers = ing.ticker_map()
+d = date(2026, 10, 1)
+while d <= date(2026, 11, 24):
+    if d.weekday() < 5:
+        print(d, ing.ingest_day(d, forms=["4"], tickers=tickers))
+    d += timedelta(days=1)
+```
+
+I file JSON dei risultati non sono stati conservati: la sessione cloud è temporanea. I comandi
+sopra li rigenerano.

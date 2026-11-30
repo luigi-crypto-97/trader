@@ -83,14 +83,15 @@ soglie su quei dati.
 ### Rettifica 30/11/2026, dopo le revisioni quant e rischio e prima di leggere il periodo di verifica
 
 **Universo.** Il filtro sui titoli esteri è una scelta di definizione, non garantisce la
-comparabilità. Il segnale conta solo acquisti del titolo quotato negli USA in dollari. Questo ha
-due effetti, dichiarati qui:
+comparabilità. Il segnale conta gli acquisti P **non marcati dal classificatore congelato**, cioè
+in pratica gli acquisti del titolo quotato negli USA in dollari, con le eccezioni note elencate più
+sotto. Questo ha due effetti, dichiarati qui:
 
 - dal 18/03/2026 entrano gli acquisti in USD di ADS fatti da insider di emittenti esteri (FPI).
   È un effetto della legge, non del filtro;
 - escono gli acquisti su mercati esteri di emittenti USA quotati anche all'estero, che erano
   nell'universo dello studio. Prima del 18/03/2026 sono 64 acquisti P su 30.601 (14 emittenti, tra
-  cui AMRZ su SIX, IAUX e CGC su TSX, LNW e RCEL su ASX, THRM e IMUX in euro, DIS in NZD). Il
+  cui AMRZ su SIX, IAUX e CGC su TSX, LNW e RCEL su ASX, THRM e IMUX in euro, DIS con prezzo convertito da NZD). Il
   prezzo di alcuni non è nemmeno convertito in dollari (CGC: "Price is expressed in Canadian
   dollars"), quindi il loro controvalore in USD è sbagliato.
 
@@ -121,3 +122,18 @@ Precisione misurata su campioni casuali del 2026q3, controllati a mano:
   Se ce ne sono, prima si esegue il reflag;
 - sul periodo di verifica si riportano C con e senza filtri. Il risultato principale è quello con
   i filtri.
+
+**Dichiarazioni aggiunte prima di qualunque risultato dei nuovi dati** (dopo la seconda revisione
+quant):
+
+- **Fonte dei dati per la verifica futura:** il feed EDGAR con l'orario di accettazione esatto,
+  come nel periodo di verifica pubblicato sopra. Universo: la mappa CIK → ticker NYSE/Nasdaq del
+  giorno di acquisizione, come fa la produzione. Gli archivi trimestrali non si usano per la
+  valutazione. La scelta conta: nella ricostruzione del 30/11 cambiare fonte ha spostato il
+  periodo di verifica quanto i filtri (vedi [fase2-filtri-form4.md](fase2-filtri-form4.md)).
+- **Titoli non ordinari:** gli acquisti di azioni privilegiate o di altre classi registrati sul
+  simbolo delle ordinarie restano nella definizione (nessun filtro sul titolo). È una
+  contaminazione nota. Un filtro sul titolo sarebbe una nuova ipotesi da dichiarare a parte.
+- **Riproducibilità dei numeri pubblicati sopra (200 eventi C, −0,08%):** valgono sul database di
+  ricerca originale, sulla macchina locale, che non è stato modificato. La ricostruzione dagli
+  archivi nella sessione cloud usa fonti diverse e non li riproduce (238 eventi).
