@@ -249,7 +249,9 @@ class EdgarIngestor:
             with self.db.session() as s:
                 for row_id, tx in updates:
                     row = s.get(InsiderTransactionRow, row_id)
-                    assert row is not None
+                    if row is None:  # deleted meanwhile
+                        report.unmatched += 1
+                        continue
                     row.plan_purchase = tx.flags.plan_purchase
                     row.offering_purchase = tx.flags.offering_purchase
                     row.foreign_security = tx.flags.foreign_security

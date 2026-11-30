@@ -100,16 +100,25 @@ def footnote_ids(raw: str) -> list[str]:
     return _FOOTNOTE_ID.findall(raw or "")
 
 
+def _names_foreign_line(security_title: str, foreign_symbol: str, us_symbol: str) -> bool:
+    sym = foreign_symbol.strip().upper()
+    if not sym or sym == us_symbol.strip().upper():
+        return False  # same symbol on both markets: the title cannot tell the lines apart
+    token = rf"(?<![A-Z0-9.]){re.escape(sym)}(?![A-Z0-9])"
+    return re.search(token, security_title.upper()) is not None
+
+
 def classify_footnotes(
-    texts: Iterable[str], *, security_title: str = "", foreign_symbol: str = ""
+    texts: Iterable[str], *, security_title: str = "", foreign_symbol: str = "", us_symbol: str = ""
 ) -> PurchaseFlags:
     """Flags for one transaction from the footnotes attached to it.
 
     ``foreign_symbol`` is the issuer's home-market symbol (``issuerForeignTradingSymbol``, e.g.
-    ``2330.TW``); a security title that names it is the foreign line, not the US listing.
+    ``2330.TW``); a security title that names it as a whole token is the foreign line, not the US
+    listing (``us_symbol``).
     """
     joined = [t for t in texts if t]
-    foreign_line = bool(foreign_symbol.strip()) and foreign_symbol.strip().upper() in security_title.upper()
+    foreign_line = _names_foreign_line(security_title, foreign_symbol, us_symbol)
     return PurchaseFlags(
         plan_purchase=any(_PLAN.search(t) for t in joined),
         offering_purchase=any(_OFFERING.search(t) for t in joined),

@@ -95,11 +95,29 @@ senza escludere gli acquisti P da piani per dipendenti, offerte dell'emittente e
 ### Flag degli acquisti dalle note dei Form 4 (dal 30/11/2026)
 
 Le righe salvate prima di questa versione hanno i flag a falso, quindi verrebbero ancora contate
-nei cluster. Si sistemano così:
+nei cluster. Procedura dopo l'aggiornamento:
 
-```bash
-uv run trader data reflag-insider --days 30              # database operativo: rilegge i filing degli acquisti P
-```
+1. Al primo avvio il database aggiunge da solo le tre colonne nuove. Se nel log compare
+   `schema migration failed`, l'avvio prosegue: uscite, approvazioni e kill switch funzionano, ma
+   ingestione e segnale insider falliscono finché la migrazione non riesce. Indaga, per esempio un
+   lock tenuto da un altro processo o i permessi su Postgres.
+2. Rileggi i filing degli acquisti degli ultimi 30 giorni (un download per filing):
+
+   ```bash
+   uv run trader data reflag-insider --days 30
+   ```
+
+3. I segnali già in coda non vengono ritirati da soli. Elenca quelli `insider_cluster` in attesa,
+   controlla le evidenze (per esempio TSM e WWB del 30/11/2026) e rifiuta quelli basati su acquisti
+   ora esclusi:
+
+   ```bash
+   uv run trader signals list
+   ```
+
+   ```bash
+   uv run trader reject <id> --note "acquisti da piano/IPO/titolo estero (note Form 4)"
+   ```
 
 Il database di ricerca è più rapido da ricostruire: cancella `var/research.sqlite` e rilancia
 `trader data insider-history ...`. Gli archivi in `var/cache/form345/` sono già scaricati. Dal

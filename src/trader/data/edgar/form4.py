@@ -145,6 +145,7 @@ def parse_ownership_xml(xml: str) -> OwnershipDocument:
             [footnotes.get(i, "") for i in _transaction_footnote_ids(tx)],
             security_title=title,
             foreign_symbol=foreign_symbol,
+            us_symbol=_text(issuer, "issuerTradingSymbol"),
         )
         transactions.append(
             InsiderTransaction(

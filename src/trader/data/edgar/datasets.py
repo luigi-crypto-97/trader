@@ -32,7 +32,7 @@ from pathlib import Path
 from sqlalchemy import insert, select
 
 from trader.broker.base import NEW_YORK
-from trader.data.edgar.client import WWW, EdgarClient
+from trader.data.edgar.client import WWW, EdgarClient, EdgarError
 from trader.data.edgar.footnotes import TRANSACTION_FOOTNOTE_COLUMNS, classify_footnotes, footnote_ids
 from trader.db import Database, FilingRow, InsiderTransactionRow
 from trader.domain import normalize_ticker
@@ -95,11 +95,18 @@ def download_quarter(client: EdgarClient, quarter: str, cache_dir: Path) -> Path
     target = cache_dir / f"{quarter}_form345.zip"
     if not target.exists():
         resp = None
+        error: EdgarError | None = None
         for url in DATASET_URLS:
-            resp = client.get(url.format(quarter=quarter), allow_404=True)
+            try:
+                resp = client.get(url.format(quarter=quarter), allow_404=True)
+            except EdgarError as exc:  # try the other folder before giving up
+                error = exc
+                continue
             if resp is not None:
                 break
         if resp is None:
+            if error is not None:
+                raise error
             raise FileNotFoundError(f"SEC data set {quarter} not published yet")
         tmp = target.with_suffix(".tmp")
         tmp.write_bytes(resp.content)

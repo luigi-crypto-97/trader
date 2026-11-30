@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime
@@ -28,6 +29,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine.interfaces import Dialect
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 
@@ -265,17 +267,43 @@ _ADDED_COLUMNS = (
     ("insider_transactions", "foreign_security", "BOOLEAN NOT NULL DEFAULT FALSE"),
 )
 
+log = logging.getLogger(__name__)
+
+
+def _has_column(engine: Engine, table: str, column: str) -> bool:
+    with engine.connect() as conn:
+        return column in {c["name"] for c in inspect(conn).get_columns(table)}
+
 
 def _add_missing_columns(engine: Engine) -> None:
-    existing: dict[str, set[str]] = {}
-    with engine.begin() as conn:
-        insp = inspect(conn)
-        for table, column, ddl in _ADDED_COLUMNS:
-            if table not in existing:
-                existing[table] = {c["name"] for c in insp.get_columns(table)}
-            if column not in existing[table]:
-                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
-                existing[table].add(column)
+    """Add the columns of ``_ADDED_COLUMNS`` that an older database lacks.
+
+    Safe when several processes start together (runtime, MCP server, ``trader kill``): each column
+    is added in its own transaction, and "already exists" from a concurrent process counts as done.
+    Never fatal: a failure is logged as CRITICAL and startup goes on, because exits, approvals and
+    the kill switch do not use these columns (only ingestion and the insider screen do, and those
+    are optional phases that fail on their own until the migration succeeds).
+    """
+    for table, column, ddl in _ADDED_COLUMNS:
+        try:
+            if _has_column(engine, table, column):
+                continue
+            if_not_exists = "IF NOT EXISTS " if engine.dialect.name == "postgresql" else ""
+            with engine.begin() as conn:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {if_not_exists}{column} {ddl}"))
+        except SQLAlchemyError as exc:
+            try:
+                if _has_column(engine, table, column):
+                    continue  # added by another process in the meantime
+            except SQLAlchemyError:
+                pass
+            log.critical(
+                "schema migration failed: %s.%s not added (%s); insider ingestion and signals will "
+                "fail until it succeeds",
+                table,
+                column,
+                type(exc).__name__,
+            )
 
 
 class Database:

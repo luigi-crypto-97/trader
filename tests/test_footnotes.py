@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+import time
 import zipfile
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
 import httpx
+import pytest
 from sqlalchemy import select
 
+import trader.db as dbmod
+from trader.audit import AuditLog
 from trader.data.edgar.client import EdgarClient
 from trader.data.edgar.datasets import load_quarter
 from trader.data.edgar.footnotes import classify_footnotes, footnote_ids
@@ -91,6 +96,11 @@ def test_classifier_patterns() -> None:
     ).foreign_security
     assert not classify_footnotes(
         [], security_title="American Depositary Shares", foreign_symbol="9999.TW"
+    ).any
+    # Whole token only, and never when the home-market symbol is the US symbol itself.
+    assert not classify_footnotes([], security_title="Sapphire Ordinary Shares", foreign_symbol="SAP").any
+    assert not classify_footnotes(
+        [], security_title="Ordinary Shares (SAP)", foreign_symbol="SAP", us_symbol="SAP"
     ).any
     assert footnote_ids("F2, F1") == ["F2", "F1"] and footnote_ids("") == []
 
@@ -279,6 +289,52 @@ def test_existing_database_gets_the_new_columns(tmp_path: Path) -> None:
     con.close()
 
 
+def old_schema_with_new_columns(path: Path) -> None:
+    con = sqlite3.connect(path)
+    con.execute(
+        "CREATE TABLE insider_transactions (id INTEGER PRIMARY KEY, accession VARCHAR(25), "
+        "plan_purchase BOOLEAN NOT NULL DEFAULT FALSE, offering_purchase BOOLEAN NOT NULL DEFAULT FALSE, "
+        "foreign_security BOOLEAN NOT NULL DEFAULT FALSE)"
+    )
+    con.commit()
+    con.close()
+
+
+def test_migration_tolerates_a_concurrent_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Runtime and MCP server start together: the other process adds the column between our
+    check and our ALTER. "Duplicate column" must count as done, not stop the startup."""
+    path = tmp_path / "race.sqlite"
+    old_schema_with_new_columns(path)  # as left by the other process
+    real = dbmod._has_column
+    stale: set[str] = set()
+
+    def checked_before_the_other_process(engine: object, table: str, column: str) -> bool:
+        if column not in stale:
+            stale.add(column)
+            return False
+        return real(engine, table, column)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(dbmod, "_has_column", checked_before_the_other_process)
+    with caplog.at_level(logging.CRITICAL, logger="trader.db"):
+        Database(f"sqlite:///{path}")
+    assert stale == {"plan_purchase", "offering_purchase", "foreign_security"}
+    assert not [r for r in caplog.records if r.levelno >= logging.CRITICAL]
+
+
+def test_failed_migration_does_not_block_startup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    bad = (*dbmod._ADDED_COLUMNS, ("insider_transactions", "broken", "NOT A TYPE (("))
+    monkeypatch.setattr(dbmod, "_ADDED_COLUMNS", bad)
+    with caplog.at_level(logging.CRITICAL, logger="trader.db"):
+        db = Database(f"sqlite:///{tmp_path / 'f.sqlite'}")
+    assert any("insider_transactions.broken" in r.getMessage() for r in caplog.records)
+    db.kv_set("kill_switch", {"active": True})  # the kill switch still works
+    assert db.kv_get("kill_switch") == {"active": True}
+
+
 def test_reflag_rows_stored_before_the_flags(tmp_path: Path) -> None:
     db = db_at(tmp_path)
     acc = "0009300001-26-000001"
@@ -305,6 +361,62 @@ def test_reflag_rows_stored_before_the_flags(tmp_path: Path) -> None:
     assert report.filings == 2 and report.rows_checked == 2 and report.rows_flagged == 1
     assert report.unmatched == 0 and not report.errors
     assert find_insider_clusters(db, NOW) == []
+
+
+def non_insider_dump(path: Path) -> list[str]:
+    con = sqlite3.connect(path)
+    try:
+        return [line for line in con.iterdump() if "insider_transactions" not in line]
+    finally:
+        con.close()
+
+
+def copy_row(r: InsiderTransactionRow, **changes: object) -> InsiderTransactionRow:
+    cols = {c.name: getattr(r, c.name) for c in InsiderTransactionRow.__table__.columns if c.name != "id"}
+    return InsiderTransactionRow(**{**cols, **changes})
+
+
+def test_reflag_error_paths_and_isolation(tmp_path: Path) -> None:
+    path = tmp_path / "ops.sqlite"
+    db = Database(f"sqlite:///{path}")
+    line, ads, plan = "0009300001-26-000001", "0009300002-26-000001", "0009100001-26-000001"
+    store(db, "form4_fpi_foreign_line.xml", line, "EXSC", "20261120170000")
+    store(db, "form4_fpi_ads_purchase.xml", ads, "EXSC", "20261118170000")
+    store(db, "form4_plan_purchase.xml", plan, "EXPL")
+    with db.session() as s:
+        rows = list(s.scalars(select(InsiderTransactionRow)))
+        for r in rows:
+            r.foreign_security = False  # stored by the previous version
+            r.plan_purchase = r.accession == ads  # a wrong flag must be cleared, not only set
+        ads_row = next(r for r in rows if r.accession == ads)
+        s.add(copy_row(ads_row, accession="0000000000-26-000000"))  # no filing row: no URL
+        s.add(copy_row(ads_row, seq=9, shares=D("7")))  # matches nothing in the filing
+    AuditLog(db).record("test", {"note": "before reflag"}, ts=NOW)
+    db.kv_set("kill_switch", {"active": False})
+    before = non_insider_dump(path)
+
+    texts = {
+        f"{line}.txt": submission(fixture_xml("form4_fpi_foreign_line.xml"), line),
+        f"{ads}.txt": submission(fixture_xml("form4_fpi_ads_purchase.xml"), ads),
+    }  # the plan filing answers 404
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        name = request.url.path.rsplit("/", 1)[-1]
+        return httpx.Response(200, text=texts[name]) if name in texts else httpx.Response(404)
+
+    client = EdgarClient("test-suite research", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    ing = EdgarIngestor(client, db, clock=lambda: NOW)
+    late = ing.reflag_purchases(NOW - timedelta(days=30), deadline=time.monotonic() - 1)
+    assert late.deferred == 3 and late.filings == 0 and len(late.errors) == 1  # orphan: no URL
+    report = ing.reflag_purchases(NOW - timedelta(days=30))
+    assert report.filings == 2 and report.rows_checked == 3 and report.unmatched == 1
+    assert report.rows_flagged == 1 and len(report.errors) == 2
+    with db.session() as s:
+        after = {(r.accession, r.seq): r for r in s.scalars(select(InsiderTransactionRow))}
+    assert after[(line, 0)].foreign_security
+    assert not after[(ads, 0)].plan_purchase  # cleared
+    assert non_insider_dump(path) == before  # audit log, kv, orders, signals untouched
+    assert AuditLog(db).verify().ok
 
 
 def test_study_can_reproduce_results_without_the_footnote_filters(tmp_path: Path) -> None:

@@ -156,6 +156,19 @@ def test_mcp_insider_activity(tmp_path: Path) -> None:
         )
     rows = call(build_server(lab), "insider_activity", {"ticker": "acme"})
     assert rows[0]["owner"] == "Jane" and rows[0]["price"] == "20"
+    for key in ("plan_purchase", "offering_purchase", "foreign_security"):
+        assert rows[0][key] is False
+
+
+def test_mcp_insider_activity_exposes_flags_not_footnote_text(tmp_path: Path) -> None:
+    from tests.test_footnotes import store
+
+    lab = Lab(settings(tmp_path))
+    store(lab.db, "form4_ipo_purchase.xml", "0009200001-26-000001", "EXBO")
+    rows = call(build_server(lab), "insider_activity", {"ticker": "EXBO", "days": 730})
+    ipo = next(r for r in rows if r["code"] == "P")
+    assert ipo["offering_purchase"] is True and ipo["plan_purchase"] is False
+    assert "initial public offering" not in json.dumps(rows).lower()
 
 
 # --------------------------------------------------------------------- CLI
