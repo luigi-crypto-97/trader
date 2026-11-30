@@ -88,6 +88,23 @@ I dati di ricerca stanno in `var/research.sqlite` e `var/cache/` (esclusi da git
 `docs/research/`. Il protocollo (varianti, split, criterio di scelta) è fissato nel codice prima di
 vedere i risultati: non aggiungere varianti dopo averli visti.
 
+Opzioni dello studio: `--no-footnote-filters` riproduce i risultati anteriori al 30/11/2026, cioè
+senza escludere gli acquisti P da piani per dipendenti, offerte dell'emittente e titoli esteri.
+`--chosen C` fissa la variante per un periodo di verifica, senza nuova selezione.
+
+### Flag degli acquisti dalle note dei Form 4 (dal 30/11/2026)
+
+Le righe salvate prima di questa versione hanno i flag a falso, quindi verrebbero ancora contate
+nei cluster. Si sistemano così:
+
+```bash
+uv run trader data reflag-insider --days 30              # database operativo: rilegge i filing degli acquisti P
+```
+
+Il database di ricerca è più rapido da ricostruire: cancella `var/research.sqlite` e rilancia
+`trader data insider-history ...`. Gli archivi in `var/cache/form345/` sono già scaricati. Dal
+2026q2 la SEC pubblica gli archivi in una cartella diversa, che il downloader prova da solo.
+
 ## 9. Fisco (bozza)
 
 `uv run trader tax 2026` produce plusvalenze e minusvalenze in euro (cambio BCE del giorno,

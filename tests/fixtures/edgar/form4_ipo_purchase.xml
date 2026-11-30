@@ -1,0 +1,85 @@
+<?xml version="1.0"?>
+<!-- Synthetic minimal Form 4 (not a real filing): a fund with a board seat buys in the IPO. -->
+<ownershipDocument>
+    <schemaVersion>X0609</schemaVersion>
+    <documentType>4</documentType>
+    <periodOfReport>2026-11-03</periodOfReport>
+    <issuer>
+        <issuerCik>0009000002</issuerCik>
+        <issuerName>Example Bio AG</issuerName>
+        <issuerTradingSymbol>EXBO</issuerTradingSymbol>
+    </issuer>
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0009200001</rptOwnerCik>
+            <rptOwnerName>EXAMPLE VENTURE ADVISORS LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerRelationship>
+            <isDirector>1</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0009200002</rptOwnerCik>
+            <rptOwnerName>Example Venture GP LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerRelationship>
+            <isDirector>1</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+    <aff10b5One>0</aff10b5One>
+    <nonDerivativeTable>
+        <nonDerivativeTransaction>
+            <securityTitle><value>Common Shares</value></securityTitle>
+            <transactionDate><value>2026-11-03</value></transactionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>P</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionAmounts>
+                <transactionShares><value>1000000</value><footnoteId id="F1"/></transactionShares>
+                <transactionPricePerShare><value>17.00</value></transactionPricePerShare>
+                <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction><value>6000000</value></sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>
+                <natureOfOwnership><value>See footnote</value><footnoteId id="F3"/></natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+        <nonDerivativeTransaction>
+            <securityTitle><value>Common Shares</value></securityTitle>
+            <transactionDate><value>2026-11-03</value></transactionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>C</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionAmounts>
+                <transactionShares><value>5000000</value></transactionShares>
+                <transactionPricePerShare><footnoteId id="F2"/></transactionPricePerShare>
+                <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction><value>5000000</value></sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>
+                <natureOfOwnership><value>See footnote</value><footnoteId id="F3"/></natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+    </nonDerivativeTable>
+    <footnotes>
+        <footnote id="F1">Reflects Common Shares of the Issuer purchased in the Issuer's initial public offering.</footnote>
+        <footnote id="F2">Each Series A Preferred Share automatically converted into Common Shares on a 1-to-1 basis immediately prior to the closing of the Issuer's initial public offering.</footnote>
+        <footnote id="F3">These securities are held of record by an investment fund whose general partner is a Reporting Person; each Reporting Person disclaims beneficial ownership except to the extent of its pecuniary interest.</footnote>
+    </footnotes>
+    <remarks></remarks>
+</ownershipDocument>

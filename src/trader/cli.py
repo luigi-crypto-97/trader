@@ -537,6 +537,30 @@ def data_insider_history(quarters: Annotated[list[str], typer.Argument(help="es.
         _out(report.__dict__)
 
 
+@data_app.command("reflag-insider")
+def data_reflag_insider(
+    days: Annotated[int, typer.Option(help="Righe accettate negli ultimi N giorni")] = 30,
+    research: Annotated[bool, typer.Option(help="Database di ricerca invece di quello operativo")] = False,
+) -> None:
+    """Ricalcola dalle note dei Form 4 i flag degli acquisti P (piani per dipendenti, offerte
+    dell'emittente, titoli esteri) per le righe salvate prima che esistessero. Scarica di nuovo
+    un filing per ogni acquisto; per il database di ricerca è più rapido ricaricare gli archivi."""
+    from datetime import timedelta
+
+    from trader.data.edgar.client import EdgarClient
+    from trader.data.edgar.ingest import EdgarIngestor
+    from trader.db import Database
+
+    _setup_logging()
+    s = Settings()
+    if not s.sec_user_agent:
+        raise typer.BadParameter("imposta TRADER_SEC_USER_AGENT")
+    db = Database(s.research_db_url if research else s.db_url)
+    ing = EdgarIngestor(EdgarClient(s.sec_user_agent), db)
+    report = ing.reflag_purchases(datetime.now(UTC) - timedelta(days=max(days, 1)))
+    _out(report.__dict__)
+
+
 # ------------------------------------------------------------------ research
 @research_app.command("insider")
 def research_insider(
@@ -545,6 +569,12 @@ def research_insider(
     split: Annotated[str, typer.Option(help="Inizio del periodo out-of-sample (YYYY-MM-DD)")],
     out: Path = Path("docs/research/fase2-insider.md"),
     json_out: Path = Path("var/research/fase2-insider.json"),
+    footnote_filters: Annotated[
+        bool, typer.Option(help="Escludi acquisti da piani, offerte e titoli esteri (note dei Form 4)")
+    ] = True,
+    chosen: Annotated[
+        str | None, typer.Option(help="Variante fissata in anticipo (periodi di verifica): nessuna selezione")
+    ] = None,
 ) -> None:
     """Studio point-in-time del segnale insider: eventi, extra-rendimento vs SPY, portafoglio da 1.000 USD."""
     from trader.backtest.engine import replay_signals
@@ -558,7 +588,7 @@ def research_insider(
     cfg = StudyConfig(
         start=date.fromisoformat(start), end=date.fromisoformat(end), split=date.fromisoformat(split)
     )
-    variants = default_variants(db)
+    variants = default_variants(db, footnote_filters=footnote_filters)
     cache = PriceCache(s.massive_cache_dir)
     # Trading calendar from the benchmark, then replay every variant once; only the tickers that
     # actually produce signals are loaded (keeps memory small).
@@ -576,7 +606,9 @@ def research_insider(
         limits=s.risk_limits(),
         splits=cache.read_splits(trading_days[0], trading_days[-1]),
         timed_by_variant=timed,
+        chosen=chosen,
     )
+    results["footnote_filters"] = footnote_filters
     out.parent.mkdir(parents=True, exist_ok=True)
     json_out.parent.mkdir(parents=True, exist_ok=True)
     json_out.write_text(json.dumps(results, indent=2, default=str), encoding="utf-8")

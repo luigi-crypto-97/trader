@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal, InvalidOperation
+
+from trader.data.edgar.footnotes import NON_TRANSACTION_XML_ELEMENTS, PurchaseFlags, classify_footnotes
 
 
 class OwnershipParseError(ValueError):
@@ -33,6 +35,8 @@ class InsiderTransaction:
     price: Decimal | None
     shares_owned_after: Decimal | None
     direct: bool
+    # How a code-P purchase was made, from the footnotes attached to this transaction.
+    flags: PurchaseFlags = field(default_factory=PurchaseFlags)
 
     @property
     def value(self) -> Decimal:
@@ -54,6 +58,7 @@ class OwnershipDocument:
     owners: tuple[Owner, ...]
     transactions: tuple[InsiderTransaction, ...]
     is_10b5_1: bool
+    foreign_symbol: str = ""  # issuerForeignTradingSymbol (home-market line of a foreign issuer)
 
     @property
     def primary_owner(self) -> Owner:
@@ -81,6 +86,17 @@ def _decimal(raw: str) -> Decimal | None:
         return Decimal(raw.replace(",", ""))
     except InvalidOperation:
         return None
+
+
+def _transaction_footnote_ids(tx: ET.Element) -> list[str]:
+    """footnoteId references inside a transaction, except those on the holdings after it and on
+    the ownership nature (they describe the position or the holder, not this purchase)."""
+    ids: list[str] = []
+    for child in tx:
+        if child.tag in NON_TRANSACTION_XML_ELEMENTS:
+            continue
+        ids.extend(ref.get("id", "") for ref in child.iter("footnoteId"))
+    return [i for i in ids if i]
 
 
 def parse_ownership_xml(xml: str) -> OwnershipDocument:
@@ -113,16 +129,27 @@ def parse_ownership_xml(xml: str) -> OwnershipDocument:
     if not owners:
         raise OwnershipParseError("no reporting owner")
 
+    foreign_symbol = _text(issuer, "issuerForeignTradingSymbol")
+    footnotes = {
+        fn.get("id", ""): " ".join("".join(fn.itertext()).split())
+        for fn in root.findall("footnotes/footnote")
+    }
     transactions = []
     for seq, tx in enumerate(root.findall("nonDerivativeTable/nonDerivativeTransaction")):
         shares = _decimal(_text(tx, "transactionAmounts/transactionShares/value"))
         tx_date = _text(tx, "transactionDate/value")[:10]
         if shares is None or not tx_date:
             continue
+        title = _text(tx, "securityTitle/value")
+        flags = classify_footnotes(
+            [footnotes.get(i, "") for i in _transaction_footnote_ids(tx)],
+            security_title=title,
+            foreign_symbol=foreign_symbol,
+        )
         transactions.append(
             InsiderTransaction(
                 seq=seq,
-                security_title=_text(tx, "securityTitle/value"),
+                security_title=title,
                 transaction_date=date.fromisoformat(tx_date),
                 code=_text(tx, "transactionCoding/transactionCode"),
                 acquired_disposed=_text(tx, "transactionAmounts/transactionAcquiredDisposedCode/value"),
@@ -132,6 +159,7 @@ def parse_ownership_xml(xml: str) -> OwnershipDocument:
                     _text(tx, "postTransactionAmounts/sharesOwnedFollowingTransaction/value")
                 ),
                 direct=_text(tx, "ownershipNature/directOrIndirectOwnership/value") != "I",
+                flags=flags,
             )
         )
 
@@ -143,4 +171,5 @@ def parse_ownership_xml(xml: str) -> OwnershipDocument:
         owners=tuple(owners),
         transactions=tuple(transactions),
         is_10b5_1=_flag(root, "aff10b5One"),
+        foreign_symbol=foreign_symbol,
     )

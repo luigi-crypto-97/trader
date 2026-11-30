@@ -19,7 +19,7 @@ import math
 import statistics
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
@@ -215,8 +215,11 @@ class Variant:
     generator: Callable[[datetime], list[Signal]]
 
 
-def default_variants(db: Database) -> list[Variant]:
-    """The four variants declared before running the study (do not add after seeing results)."""
+def default_variants(db: Database, *, footnote_filters: bool = True) -> list[Variant]:
+    """The four variants declared before running the study (do not add after seeing results).
+
+    ``footnote_filters=False`` turns off the exclusion of plan, offering and foreign-security
+    purchases (added on 30/11/2026), to reproduce results obtained before that change."""
     grid = [
         ("A", "2+ insider, totale >= 100k USD (parametri di produzione)", InsiderClusterParams()),
         ("B", "3+ insider, totale >= 100k USD", InsiderClusterParams(min_insiders=3)),
@@ -229,6 +232,14 @@ def default_variants(db: Database) -> list[Variant]:
     ]
 
     def make(params: InsiderClusterParams) -> Callable[[datetime], list[Signal]]:
+        if not footnote_filters:
+            params = replace(
+                params,
+                exclude_plan_purchases=False,
+                exclude_offering_purchases=False,
+                exclude_foreign_securities=False,
+            )
+
         def generate(now: datetime) -> list[Signal]:
             return find_insider_clusters(db, now, params)
 
@@ -247,9 +258,11 @@ def run_study(
     portfolio_horizon_days: int = 28,
     splits: SplitMap | None = None,
     timed_by_variant: dict[str, list[TimedSignal]] | None = None,
+    chosen: str | None = None,
 ) -> dict[str, Any]:
     """Run the pre-declared study. ``timed_by_variant`` lets the caller pass signals it already
-    replayed over the same days (they must come from the same generators)."""
+    replayed over the same days (they must come from the same generators). ``chosen`` fixes the
+    variant in advance (holdout periods): no selection is made on the data being reported."""
     days = [d for d in trading_days if cfg.start <= d <= cfg.end]
     split_dt = datetime.combine(cfg.split, time(0), tzinfo=NEW_YORK).astimezone(UTC)
     builder = EventBuilder(prices, cfg, splits)
@@ -274,11 +287,16 @@ def run_study(
         block = results["variants"][name]["in_sample"][f"h{cfg.primary_horizon}"]
         return float(block.get("months_mean", float("-inf")))
 
-    chosen = max((v.name for v in variants), key=score)
+    if chosen is None:
+        chosen = max((v.name for v in variants), key=score)
+        results["selection_rule"] = (
+            f"max in-sample month-clustered mean excess return at {cfg.primary_horizon} sessions"
+        )
+    else:
+        if chosen not in results["variants"]:
+            raise ValueError(f"unknown variant {chosen!r}")
+        results["selection_rule"] = f"variant {chosen} fixed in advance (no selection on these data)"
     results["chosen_variant"] = chosen
-    results["selection_rule"] = (
-        f"max in-sample month-clustered mean excess return at {cfg.primary_horizon} sessions"
-    )
 
     # Realistic $1,000 portfolio with the production sizing/risk engine, chosen variant only.
     portfolio: dict[str, Any] = {}
@@ -323,6 +341,8 @@ def render_markdown(results: dict[str, Any]) -> str:
         f"benchmark: {cfg['benchmark']}",
         f"Filtri: prezzo ≥ {cfg['min_price']} USD, controvalore medio 20 sedute ≥ {cfg['min_adv']} USD, "
         f"un evento per titolo ogni {cfg['min_gap_days']} giorni.",
+        "Esclusione degli acquisti P da piani per dipendenti, offerte dell'emittente e titoli esteri "
+        f"(note dei Form 4): {'sì' if results.get('footnote_filters', True) else 'no'}.",
         f"Regola di selezione (fissata prima dei risultati): {results['selection_rule']}.",
         f"**Variante scelta: {results['chosen_variant']}**",
         "",

@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<!-- Synthetic minimal Form 4 (not a real filing): a director of the same foreign private issuer
+     buys the US-listed ADS in USD. Nothing to exclude. -->
+<ownershipDocument>
+    <schemaVersion>X0609</schemaVersion>
+    <documentType>4</documentType>
+    <periodOfReport>2026-11-18</periodOfReport>
+    <issuer>
+        <issuerCik>0009000003</issuerCik>
+        <issuerName>EXAMPLE SEMICONDUCTOR CO LTD</issuerName>
+        <issuerTradingSymbol>EXSC</issuerTradingSymbol>
+        <issuerForeignTradingSymbol>9999.TW</issuerForeignTradingSymbol>
+    </issuer>
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0009300002</rptOwnerCik>
+            <rptOwnerName>Example Director Three</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerRelationship>
+            <isDirector>1</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>0</isTenPercentOwner>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+    <aff10b5One>0</aff10b5One>
+    <nonDerivativeTable>
+        <nonDerivativeTransaction>
+            <securityTitle><value>American Depositary Shares (EXSC)</value><footnoteId id="F1"/></securityTitle>
+            <transactionDate><value>2026-11-18</value></transactionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>P</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionAmounts>
+                <transactionShares><value>1400</value></transactionShares>
+                <transactionPricePerShare><value>300.00</value></transactionPricePerShare>
+                <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction><value>1400</value></sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership><value>D</value></directOrIndirectOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+    </nonDerivativeTable>
+    <footnotes>
+        <footnote id="F1">Each American Depositary Share represents five (5) Common Shares.</footnote>
+    </footnotes>
+    <remarks></remarks>
+</ownershipDocument>

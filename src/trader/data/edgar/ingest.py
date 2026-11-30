@@ -17,7 +17,7 @@ from sqlalchemy import select
 
 from trader.data.edgar.client import EdgarClient, EdgarDeferred, EdgarError
 from trader.data.edgar.datasets import normalize_symbol
-from trader.data.edgar.form4 import OwnershipParseError, parse_ownership_xml
+from trader.data.edgar.form4 import InsiderTransaction, OwnershipParseError, parse_ownership_xml
 from trader.data.edgar.index import IndexEntry
 from trader.data.edgar.sgml import Submission, SubmissionParseError, html_to_text, parse_submission
 from trader.db import Database, FilingRow, FilingTextRow, InsiderTransactionRow
@@ -40,6 +40,16 @@ class IngestReport:
     errors: list[str] = field(default_factory=list)
     download_errors: int = 0  # transient: worth retrying (parse errors are permanent)
     deferred: int = 0  # not attempted because the deadline passed (picked up next time)
+
+
+@dataclass
+class ReflagReport:
+    filings: int = 0
+    rows_checked: int = 0
+    rows_flagged: int = 0  # rows with at least one flag after re-reading the footnotes
+    unmatched: int = 0  # stored rows with no identical transaction in the re-read filing
+    deferred: int = 0
+    errors: list[str] = field(default_factory=list)
 
 
 class EdgarIngestor:
@@ -168,6 +178,84 @@ class EdgarIngestor:
                 pool.shutdown(wait=True, cancel_futures=True)
         return report
 
+    # ----------------------------------------------------------------- reflag
+    def reflag_purchases(self, since: datetime, deadline: float | None = None) -> ReflagReport:
+        """Re-derive the footnote flags of stored code-P rows accepted after ``since`` by reading
+        their filings again (rows stored before the flags existed read False).
+
+        Rows are matched to the re-parsed transactions by content (code, date, shares, price),
+        not by position: the quarterly data sets number transactions in their own order.
+        """
+        report = ReflagReport()
+        with self.db.session() as s:
+            rows = list(
+                s.scalars(
+                    select(InsiderTransactionRow).where(
+                        InsiderTransactionRow.accepted_at > since, InsiderTransactionRow.code == "P"
+                    )
+                )
+            )
+            by_acc: dict[str, list[InsiderTransactionRow]] = {}
+            for r in rows:
+                by_acc.setdefault(r.accession, []).append(r)
+            urls: dict[str, str] = {}
+            accessions = sorted(by_acc)
+            for i in range(0, len(accessions), 900):  # stay below SQLite's bound-parameter limit
+                chunk = accessions[i : i + 900]
+                for acc, url in s.execute(
+                    select(FilingRow.accession, FilingRow.url).where(FilingRow.accession.in_(chunk))
+                ):
+                    urls[acc] = url
+        for acc in accessions:
+            url = urls.get(acc, "")
+            if "/Archives/" not in url:
+                report.errors.append(f"{acc}: no EDGAR URL stored")
+                continue
+            try:
+                sub = parse_submission(
+                    self.client.submission_text(url.split("/Archives/", 1)[1], deadline=deadline)
+                )
+                doc = sub.first("4")
+                if doc is None or not doc.xml:
+                    raise SubmissionParseError("Form 4 without XML document")
+                parsed = list(parse_ownership_xml(doc.xml).transactions)
+            except EdgarDeferred:
+                report.deferred += 1
+                continue
+            except (SubmissionParseError, OwnershipParseError, ValueError, RuntimeError) as exc:
+                report.errors.append(f"{acc}: {exc}")
+                continue
+            report.filings += 1
+            updates: list[tuple[int, InsiderTransaction]] = []
+            for r in by_acc[acc]:
+                report.rows_checked += 1
+                match = next(
+                    (
+                        t
+                        for t in parsed
+                        if t.code == r.code
+                        and t.acquired_disposed == r.acquired_disposed
+                        and t.transaction_date == r.transaction_date
+                        and t.shares == r.shares
+                        and t.price == r.price
+                    ),
+                    None,
+                )
+                if match is None:
+                    report.unmatched += 1
+                    continue
+                parsed.remove(match)
+                updates.append((r.id, match))
+            with self.db.session() as s:
+                for row_id, tx in updates:
+                    row = s.get(InsiderTransactionRow, row_id)
+                    assert row is not None
+                    row.plan_purchase = tx.flags.plan_purchase
+                    row.offering_purchase = tx.flags.offering_purchase
+                    row.foreign_security = tx.flags.foreign_security
+                    report.rows_flagged += int(tx.flags.any)
+        return report
+
     def store(self, sub: Submission, entry: IndexEntry, tickers: dict[int, str]) -> int:
         """Persist one parsed submission. Returns the number of insider transaction rows stored."""
         now = self.clock()
@@ -219,6 +307,9 @@ class EdgarIngestor:
                             shares_owned_after=tx.shares_owned_after,
                             direct=tx.direct,
                             is_10b5_1=own.is_10b5_1,
+                            plan_purchase=tx.flags.plan_purchase,
+                            offering_purchase=tx.flags.offering_purchase,
+                            foreign_security=tx.flags.foreign_security,
                             accepted_at=sub.accepted_at,
                             ingested_at=now,
                         )

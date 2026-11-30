@@ -22,7 +22,10 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    false,
+    inspect,
     select,
+    text,
 )
 from sqlalchemy.engine.interfaces import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
@@ -109,6 +112,11 @@ class InsiderTransactionRow(Base):
     shares_owned_after: Mapped[Decimal | None] = mapped_column(DecimalText, nullable=True)
     direct: Mapped[bool] = mapped_column(Boolean, default=True)
     is_10b5_1: Mapped[bool] = mapped_column(Boolean, default=False)
+    # From the footnotes attached to the transaction (see trader.data.edgar.footnotes). Rows stored
+    # before these columns existed read False until re-flagged (``trader data reflag-insider``).
+    plan_purchase: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    offering_purchase: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    foreign_security: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     accepted_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
     ingested_at: Mapped[datetime] = mapped_column(UTCDateTime)
 
@@ -245,7 +253,29 @@ def make_engine(url: str) -> Engine:
             cur.close()
 
     Base.metadata.create_all(engine)
+    _add_missing_columns(engine)
     return engine
+
+
+# Columns added after the first release: (table, column, DDL type and default). create_all() does
+# not alter existing tables, so older databases get them here.
+_ADDED_COLUMNS = (
+    ("insider_transactions", "plan_purchase", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("insider_transactions", "offering_purchase", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("insider_transactions", "foreign_security", "BOOLEAN NOT NULL DEFAULT FALSE"),
+)
+
+
+def _add_missing_columns(engine: Engine) -> None:
+    existing: dict[str, set[str]] = {}
+    with engine.begin() as conn:
+        insp = inspect(conn)
+        for table, column, ddl in _ADDED_COLUMNS:
+            if table not in existing:
+                existing[table] = {c["name"] for c in insp.get_columns(table)}
+            if column not in existing[table]:
+                conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+                existing[table].add(column)
 
 
 class Database:

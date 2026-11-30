@@ -1,0 +1,78 @@
+<?xml version="1.0"?>
+<!-- Synthetic minimal Form 4 (not a real filing): an officer of a foreign private issuer buys the
+     home-market ordinary shares; the price was translated from a foreign currency and refers to an
+     ordinary share, while each US-listed ADS represents five of them. The ESPP/LTI footnotes sit on
+     the holdings, not on the purchase. -->
+<ownershipDocument>
+    <schemaVersion>X0609</schemaVersion>
+    <documentType>4</documentType>
+    <periodOfReport>2026-11-20</periodOfReport>
+    <issuer>
+        <issuerCik>0009000003</issuerCik>
+        <issuerName>EXAMPLE SEMICONDUCTOR CO LTD</issuerName>
+        <issuerTradingSymbol>EXSC</issuerTradingSymbol>
+        <issuerForeignTradingSymbol>9999.TW</issuerForeignTradingSymbol>
+    </issuer>
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0009300001</rptOwnerCik>
+            <rptOwnerName>Example Officer Two</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>1</isOfficer>
+            <isTenPercentOwner>0</isTenPercentOwner>
+            <officerTitle>VP</officerTitle>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+    <aff10b5One>0</aff10b5One>
+    <nonDerivativeTable>
+        <nonDerivativeHolding>
+            <securityTitle><value>Common Shares (9999.TW)</value></securityTitle>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction><value>6500</value></sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>
+                <natureOfOwnership><value>By ESPP Trust</value><footnoteId id="F1"/></natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeHolding>
+        <nonDerivativeHolding>
+            <securityTitle><value>Common Shares (9999.TW)</value></securityTitle>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction><value>7000</value></sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>
+                <natureOfOwnership><value>By LTI Trust</value><footnoteId id="F2"/></natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeHolding>
+        <nonDerivativeTransaction>
+            <securityTitle><value>Common Shares (9999.TW)</value></securityTitle>
+            <transactionDate><value>2026-11-20</value></transactionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>P</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionAmounts>
+                <transactionShares><value>5000</value></transactionShares>
+                <transactionPricePerShare><value>60.00</value><footnoteId id="F3"/></transactionPricePerShare>
+                <transactionAcquiredDisposedCode><value>A</value></transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction><value>20000</value></sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership><value>I</value></directOrIndirectOwnership>
+                <natureOfOwnership><value>By Spouse</value></natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+    </nonDerivativeTable>
+    <footnotes>
+        <footnote id="F1">Common Shares purchased and held under the issuer's Employee Stock Purchase Plan ("ESPP").</footnote>
+        <footnote id="F2">Represents Common Shares purchased by a trust with cash received under the issuer's Long-Term Incentive ("LTI") Bonus Plan.</footnote>
+        <footnote id="F3">The price per share was translated from New Taiwan dollars, NT$1,950, at the rate of NT$32.50 to US$1.</footnote>
+    </footnotes>
+    <remarks></remarks>
+</ownershipDocument>

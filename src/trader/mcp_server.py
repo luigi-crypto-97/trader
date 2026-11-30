@@ -109,6 +109,10 @@ def build_server(lab: Lab | None = None) -> MCPServer:
                     "shares": str(r.shares),
                     "price": str(r.price) if r.price is not None else None,
                     "plan_10b5_1": r.is_10b5_1,
+                    # From the transaction's Form 4 footnotes (flags only, never the footnote text).
+                    "plan_purchase": r.plan_purchase,
+                    "offering_purchase": r.offering_purchase,
+                    "foreign_security": r.foreign_security,
                     "date": r.transaction_date.isoformat(),
                 }
                 for r in rows

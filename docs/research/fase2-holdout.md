@@ -42,3 +42,40 @@ Da testare solo su dati che arriveranno **dopo** oggi (25/11/2026), per non adat
 risultati già visti: segnale C con orizzonte di 60 sedute, stop solo catastrofico (−25%) e
 confronto con un benchmark di pari dimensione (IWM). Criterio: extra-rendimento medio positivo con
 t mensile ≥ 2 dopo almeno 6 mesi di dati nuovi.
+
+## Addendum 30/11/2026 — pulizia dei Form 4, dichiarata prima di rieseguire lo studio
+
+Scritto **prima** di rieseguire lo studio sui dati passati e prima di qualunque rendimento dei
+dati successivi al 25/11/2026 (la prima finestra a 60 sedute dei nuovi dati si chiude a febbraio
+2027).
+
+**Cosa cambia.** Il codice P del Form 4 è "open market or private purchase": comprende anche
+acquisti che non sono acquisti discrezionali sul mercato del titolo quotato negli USA. Un giro
+reale del 30/11/2026 ne ha mostrati due casi (TSM: acquisto di azioni ordinarie 2330.TW con prezzo
+convertito da NT$, mentre 1 ADS = 5 azioni; WWB: fondi con un consigliere in CdA che comprano
+nell'IPO). Da oggi il segnale esclude, in base alle note **collegate alla transazione** (non a
+quelle sulle posizioni successive):
+
+- acquisti tramite piani per dipendenti o compensi (ESPP, piani di incentivazione/LTI, 401(k),
+  reinvestimento dei dividendi, compensi da consigliere in azioni);
+- acquisti dall'emittente in un'offerta o con accordo negoziato (IPO, offerte sottoscritte o
+  registrate, collocamenti privati, PIPE, offerte in opzione);
+- titoli esteri: prezzo convertito da una valuta estera o linea del mercato domestico di un
+  emittente estero. Dal 18/03/2026 anche amministratori e dirigenti degli emittenti esteri privati
+  (FPI) depositano i Form 4 (Holding Foreign Insiders Accountable Act, in vigore dal 18/03/2026;
+  fonte: pagina della Division of Corporation Finance della SEC sull'HFIA Act, regole finali
+  Rel. 34-104903 del 27/02/2026). Il filtro mantiene l'universo comparabile con quello dello
+  studio, che è quasi tutto anteriore a quella data.
+
+**Decisione sull'ipotesi dichiarata.** L'ipotesi resta identica: segnale C (2+ insider, almeno
+500.000 USD, finestra di 30 giorni), 60 sedute, solo stop catastrofico −25%, confronto con IWM.
+Il criterio è lo stesso: extra-rendimento medio positivo con t mensile ≥ 2 dopo almeno 6 mesi di
+dati successivi al 25/11/2026. Si valuta sul segnale **con** i nuovi filtri, cioè la
+definizione di produzione da oggi. Motivo: i filtri applicano la definizione già scritta nella
+tesi del segnale ("acquisti discrezionali sul mercato aperto"). Nascono da difetti dei dati
+osservati, non dai rendimenti, e nessun rendimento dei nuovi dati è stato ancora osservato.
+
+**Rielaborazione dei dati passati.** Lo studio viene rieseguito sugli stessi dati con e senza
+filtri (`--footnote-filters` / `--no-footnote-filters`) solo per misurare l'effetto della pulizia.
+Qualunque sia il risultato, non cambia né l'ipotesi né il criterio. Non si scelgono varianti né
+soglie su quei dati.

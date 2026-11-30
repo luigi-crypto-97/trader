@@ -10,6 +10,10 @@ so the stored time is never earlier than the real acceptance and backtests act a
 session late. Residual risk: filing-date adjustments granted by the SEC (Rule 13(b)) or hardship
 exemptions can, rarely, date a filing before its public dissemination.
 Filings already stored from the live EDGAR feed (exact acceptance time) are left untouched.
+
+Footnotes (FOOTNOTES.tsv) referenced by the transaction's own columns are classified into the
+same purchase flags as the live parser (see ``trader.data.edgar.footnotes``). The data sets have
+no ``issuerForeignTradingSymbol``: a foreign line is recognised only from a currency footnote.
 """
 
 from __future__ import annotations
@@ -29,12 +33,17 @@ from sqlalchemy import insert, select
 
 from trader.broker.base import NEW_YORK
 from trader.data.edgar.client import WWW, EdgarClient
+from trader.data.edgar.footnotes import TRANSACTION_FOOTNOTE_COLUMNS, classify_footnotes, footnote_ids
 from trader.db import Database, FilingRow, InsiderTransactionRow
 from trader.domain import normalize_ticker
 
 log = logging.getLogger(__name__)
 
-DATASET_URL = WWW + "/files/structureddata/data/insider-transactions-data-sets/{quarter}_form345.zip"
+# SEC moved the newer quarters (2026q2 onwards) to a different folder; older ones stay put.
+DATASET_URLS = (
+    WWW + "/files/datastandardsinnovation/data/insider-transactions-data-sets/{quarter}_form345.zip",
+    WWW + "/files/structureddata/data/insider-transactions-data-sets/{quarter}_form345.zip",
+)
 _QUARTER = re.compile(r"^\d{4}q[1-4]$")
 _TICKER = re.compile(r"^[A-Z]{1,6}(-[A-Z])?$")
 _TRUE = {"1", "true"}
@@ -85,7 +94,11 @@ def download_quarter(client: EdgarClient, quarter: str, cache_dir: Path) -> Path
     cache_dir.mkdir(parents=True, exist_ok=True)
     target = cache_dir / f"{quarter}_form345.zip"
     if not target.exists():
-        resp = client.get(DATASET_URL.format(quarter=quarter), allow_404=True)
+        resp = None
+        for url in DATASET_URLS:
+            resp = client.get(url.format(quarter=quarter), allow_404=True)
+            if resp is not None:
+                break
         if resp is None:
             raise FileNotFoundError(f"SEC data set {quarter} not published yet")
         tmp = target.with_suffix(".tmp")
@@ -129,6 +142,15 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
         for r in _rows(zf, "NONDERIV_TRANS.tsv"):
             if r["ACCESSION_NUMBER"] in subs:
                 txs.setdefault(r["ACCESSION_NUMBER"], []).append(r)
+        footnotes: dict[tuple[str, str], str] = {}
+        if "FOOTNOTES.tsv" in zf.namelist():
+            for r in _rows(zf, "FOOTNOTES.tsv"):
+                if r["ACCESSION_NUMBER"] in txs:
+                    footnotes[(r["ACCESSION_NUMBER"], r.get("FOOTNOTE_ID", "").strip())] = " ".join(
+                        (r.get("FOOTNOTE_TXT") or "").split()
+                    )
+        else:
+            report.notes.append("FOOTNOTES.tsv missing: purchase flags not set")
 
     existing: set[str] = set()
     accessions = list(subs)
@@ -184,6 +206,13 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
             tdate = _parse_date(t.get("TRANS_DATE", ""))
             if shares is None or tdate is None:
                 continue
+            flags = classify_footnotes(
+                [
+                    footnotes.get((acc, fid), "")
+                    for col in TRANSACTION_FOOTNOTE_COLUMNS
+                    for fid in footnote_ids(t.get(col, ""))
+                ]
+            )
             tx_rows.append(
                 {
                     "accession": acc,
@@ -204,6 +233,9 @@ def load_quarter(db: Database, zip_path: Path, *, now: datetime | None = None) -
                     "shares_owned_after": _dec(t.get("SHRS_OWND_FOLWNG_TRANS", "")),
                     "direct": t.get("DIRECT_INDIRECT_OWNERSHIP", "").strip() != "I",
                     "is_10b5_1": plan,
+                    "plan_purchase": flags.plan_purchase,
+                    "offering_purchase": flags.offering_purchase,
+                    "foreign_security": flags.foreign_security,
                     "accepted_at": accepted,
                     "ingested_at": now,
                 }
