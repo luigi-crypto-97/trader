@@ -358,6 +358,9 @@ def test_delayed_data_needs_a_verified_paper_only_session(
     rt = build_runtime(s)
     assert rt.limits.accept_delayed_quotes is expected and rt.system.limits.accept_delayed_quotes is expected
     assert types == ([3] if expected else [])
+    traded = configured or (managed[0] if len(managed) == 1 else "")
+    paper_only = all(a.startswith("DU") for a in managed) and traded in managed
+    assert (rt.broker.paper_usd_per is not None) is paper_only  # type: ignore[attr-defined]
     rt.db.engine.dispose()
 
 
@@ -457,3 +460,63 @@ def test_ecb_usd_per_uses_cached_reference_rates(tmp_path: Path, monkeypatch: py
     assert usd_per("EUR") == D("1.16")
     assert usd_per("GBP") == D("1.16") / D("0.85")
     assert usd_per("CHF") is None
+
+
+def test_paper_valuation_never_raises_and_never_overstates(ib: FakeIB) -> None:
+    ib.items = []
+    paper = IbkrBroker(ib, clock=lambda: NOW)
+
+    def down(currency: str) -> D | None:
+        raise RuntimeError("ECB unreachable")
+
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(account="DU1", tag="CashBalance", currency="EUR", value="1000")
+    ]
+    paper.paper_usd_per = down
+    assert paper.account().settled_cash == D("0")  # no exception: exits keep running
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(account="DU1", tag="CashBalance", currency="USD", value="1000"),
+        NS(account="DU1", tag="CashBalance", currency="EUR", value="-800"),
+    ]
+    paper.paper_usd_per = lambda c: None
+    assert paper.account().settled_cash == D("0")  # a debt without a rate is never ignored
+
+
+def test_paper_settled_cash_follows_settled_base_cash(ib: FakeIB) -> None:
+    ib.items = []
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(account="DU1", tag="CashBalance", currency="EUR", value="1000"),
+        NS(account="DU1", tag="SettledCash", currency="EUR", value="500"),
+        NS(account="DU1", tag="NetLiquidation", currency="EUR", value="1000"),
+    ]
+    paper = IbkrBroker(ib, clock=lambda: NOW)
+    paper.paper_usd_per = lambda c: D("1.16") if c == "EUR" else None
+    acct = paper.account()
+    assert acct.settled_cash == D("580.00") and acct.unsettled_cash == D("580.00")
+
+
+def test_ecb_lookup_survives_network_errors_and_retries_later(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date
+
+    import httpx
+
+    from trader.data.fx import EcbClient
+    from trader.db import Database
+    from trader.runtime import ECB_RETRY, ecb_usd_per
+
+    calls: list[str] = []
+
+    def unreachable(self: EcbClient, currency: str, start: date, end: date) -> dict[date, D]:
+        calls.append(currency)
+        raise httpx.ConnectError("no route")
+
+    monkeypatch.setattr(EcbClient, "fetch", unreachable)
+    db = Database(f"sqlite:///{tmp_path / 'fx2.sqlite'}")
+    clock = [0.0]
+    usd_per = ecb_usd_per(db, clock=lambda: NOW, monotonic=lambda: clock[0])
+    assert usd_per("EUR") is None and len(calls) == 1
+    assert usd_per("EUR") is None and len(calls) == 1  # not retried right away
+    clock[0] = ECB_RETRY + 1
+    assert usd_per("EUR") is None and len(calls) == 2

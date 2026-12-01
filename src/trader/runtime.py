@@ -259,26 +259,42 @@ def cached_adv(
     return adv
 
 
+ECB_TIMEOUT = 5.0  # seconds per ECB request from the trading loop
+ECB_RETRY = 600.0  # seconds before retrying a failed rate lookup
+
+
 def ecb_usd_per(
-    db: Database, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    db: Database,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> Callable[[str], Decimal | None]:
     """USD per one unit of ``currency`` at the ECB reference rate of the day (cached in the
-    database); None when no rate can be obtained."""
-    from trader.data.fx import FxError, FxRates
+    database); None when no rate can be obtained. Never raises; a failure is retried after
+    ECB_RETRY seconds, so an unreachable ECB costs at most one short request per period."""
+    import httpx
 
-    fx = FxRates(db)
-    memo: dict[tuple[str, date], Decimal | None] = {}
+    from trader.data.fx import EcbClient, FxRates
+
+    fx = FxRates(db, EcbClient(httpx.Client(timeout=ECB_TIMEOUT)))
+    memo: dict[tuple[str, date], Decimal] = {}
+    failed_at: dict[str, float] = {}
 
     def usd_per(currency: str) -> Decimal | None:
         cur = currency.upper()
         day = clock().date()
-        if (cur, day) not in memo:
-            try:
-                usd = fx.rate("USD", day)  # USD per 1 EUR
-                memo[(cur, day)] = usd if cur == "EUR" else usd / fx.rate(cur, day)
-            except (FxError, OSError, ValueError, RuntimeError) as exc:
-                log.warning("no ECB rate for %s: %s", cur, exc)
-                memo[(cur, day)] = None
+        if (cur, day) in memo:
+            return memo[(cur, day)]
+        if cur in failed_at and monotonic() - failed_at[cur] < ECB_RETRY:
+            return None
+        try:
+            usd = fx.rate("USD", day)  # USD per 1 EUR
+            memo[(cur, day)] = usd if cur == "EUR" else usd / fx.rate(cur, day)
+        except Exception as exc:  # network, ECB format, missing rate: never break the account
+            log.warning("no ECB rate for %s: %s", cur, type(exc).__name__)
+            failed_at[cur] = monotonic()
+            return None
+        failed_at.pop(cur, None)
         return memo[(cur, day)]
 
     return usd_per

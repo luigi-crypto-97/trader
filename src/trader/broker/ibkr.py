@@ -229,25 +229,58 @@ class IbkrBroker:
     def _paper_cash_in_usd(self, vals: dict[tuple[str, str], Decimal]) -> Decimal:
         """Paper accounts only: all cash valued in USD at the reference rate (IBKR does not let a
         paper account convert currencies). A currency without a rate is left out (conservative)."""
-        assert self.paper_usd_per is not None
         total = Decimal("0")
         for cur, amount in self._cash_per_currency(vals).items():
-            rate = Decimal("1") if cur == "USD" else self.paper_usd_per(cur)
-            if rate is None or rate <= 0:
+            rate = self._usd_rate(cur)
+            if rate is None:
+                if amount < 0:
+                    log.warning("negative %s balance without a USD rate: no cash counted", cur)
+                    return Decimal("0")  # a debt we cannot value: never overstate cash
                 log.warning("no USD rate for %s: its cash is not counted", cur)
                 continue
             total += amount * rate
         return total.quantize(Decimal("0.01"))
 
+    def _usd_rate(self, currency: str) -> Decimal | None:
+        """USD per unit of ``currency``; None when unknown. Never raises: the account snapshot
+        (and therefore exits) must not depend on the rate service being reachable."""
+        if currency == "USD":
+            return Decimal("1")
+        if self.paper_usd_per is None:
+            return None
+        try:
+            rate = self.paper_usd_per(currency)
+        except Exception as exc:
+            log.warning("USD rate for %s unavailable: %s", currency, type(exc).__name__)
+            return None
+        return rate if rate is not None and rate > 0 else None
+
+    @staticmethod
+    def _base_currency(vals: dict[tuple[str, str], Decimal]) -> str | None:
+        for tag, cur in vals:
+            if tag == "NetLiquidation" and cur not in ("BASE", ""):
+                return cur
+        return None
+
     def account(self) -> AccountSnapshot:
         self._require_connection()
         vals = self._account_values()
         if self.paper_usd_per is not None:
-            paper_cash = self._paper_cash_in_usd(vals)
+            paper_cash = max(self._paper_cash_in_usd(vals), Decimal("0"))
+            settled_paper = paper_cash
+            base = self._base_currency(vals)
+            settled_base = vals.get(("SettledCash", base)) if base else None
+            if settled_base is None:
+                settled_base = vals.get(("SettledCash", "BASE"))
+            rate = self._usd_rate(base) if base else None
+            if settled_base is not None and rate is not None:
+                settled_paper = min(
+                    paper_cash, max(settled_base * rate, Decimal("0")).quantize(Decimal("0.01"))
+                )
             return AccountSnapshot(
                 ts=self.clock(),
-                settled_cash=max(paper_cash, Decimal("0")),
-                unsettled_cash=Decimal("0"),
+                settled_cash=settled_paper,
+                unsettled_cash=paper_cash - settled_paper,
                 positions=self._positions(),
             )
         total_usd = vals.get(("TotalCashValue", "USD"), Decimal("0"))
