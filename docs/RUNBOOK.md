@@ -44,6 +44,22 @@ Su Windows esegui lo script dentro WSL2. Se IBKR chiede la conferma a due fattor
 dall'app IBKR Mobile: IB Gateway la richiede al login e, per il conto reale, circa una volta a
 settimana.
 
+## 2b. Conto paper in EUR e senza abbonamento dati
+
+Il conto paper di IBKR Ireland è in EUR e non permette la conversione in USD; senza abbonamento
+le quotazioni sono ritardate di 15 minuti. Solo sulle sessioni in cui tutti i conti sono paper
+(codice `DU…`) il sistema:
+
+- valuta la liquidità in EUR in dollari al cambio BCE del giorno (ultimo cambio in cache se la BCE
+  non risponde);
+- accetta per le entrate le quotazioni ritardate (`TRADER_PAPER_ACCEPT_DELAYED_DATA`, attivo di
+  default in docker-compose);
+- calcola il volume medio dai prezzi Massive se IBKR non fornisce lo storico.
+
+Sul conto reale nulla di questo si attiva: servono dollari veri e dati in tempo reale. Se IBKR
+rifiuta un acquisto in USD sul paper in EUR, lo ricevi su Telegram ("NON accettato") e il segnale
+risulta fallito.
+
 ## 3. Uso quotidiano
 
 Il sistema gira da solo (`docker compose` lo riavvia anche dopo un riavvio del computer). Ogni
