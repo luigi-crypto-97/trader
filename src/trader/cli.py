@@ -202,6 +202,20 @@ def doctor() -> None:
                 checks["ibkr_connection"] = f"ok, equity {acct.equity} USD"
                 if limits.capital_cap is not None and acct.equity > limits.capital_cap:
                     checks["ibkr_connection"] += f" (il sistema ne usa {limits.capital_cap}: capital_cap)"
+                cash: dict[str, Decimal] = getattr(rt.broker, "cash_by_currency", dict)()
+                if cash:
+                    checks["ibkr_cash"] = ", ".join(f"{c} {v}" for c, v in sorted(cash.items()))
+                if acct.equity <= 0:
+                    others = [c for c, v in cash.items() if c != "USD" and v > 0]
+                    no_usd = (
+                        f": nessun dollaro sul conto (liquidità in {', '.join(others)}). Il sistema compra "
+                        "solo con USD: converti l'importo da usare (es. 1.000 USD) con un ordine di cambio"
+                    )
+                    checks["ibkr_connection"] += (
+                        no_usd
+                        if others
+                        else ": conto senza liquidità (reset del conto paper ancora in corso?)"
+                    )
                 q = rt.broker.quote("SPY")
                 if q is None:
                     checks["market_data"] = (

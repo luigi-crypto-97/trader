@@ -197,3 +197,12 @@ def test_delayed_quotes_are_dated_fifteen_minutes_back(ib: FakeIB) -> None:
     ib.reqTickers = lambda c: [NS(time=NOW, bid=49.9, ask=50.1, last=50.0, close=49.0, marketDataType=1)]  # type: ignore[method-assign]
     live = IbkrBroker(ib, clock=lambda: NOW).quote("ACME")
     assert live is not None and live.ts == NOW and not live.delayed
+
+
+def test_cash_by_currency_lists_real_currencies(ib: FakeIB) -> None:
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(tag="CashBalance", currency="EUR", value="1000000"),
+        NS(tag="CashBalance", currency="BASE", value="1000000"),
+        NS(tag="TotalCashValue", currency="USD", value="0"),
+    ]
+    assert IbkrBroker(ib, clock=lambda: NOW).cash_by_currency() == {"EUR": D("1000000")}

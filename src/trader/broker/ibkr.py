@@ -146,6 +146,15 @@ class IbkrBroker:
                 continue
         return out
 
+    def cash_by_currency(self) -> dict[str, Decimal]:
+        """Cash balance per currency (diagnostics: the system trades only with USD cash)."""
+        self._require_connection()
+        return {
+            cur: val
+            for (tag, cur), val in self._account_values().items()
+            if tag == "CashBalance" and cur != "BASE"
+        }
+
     def account(self) -> AccountSnapshot:
         self._require_connection()
         vals = self._account_values()
