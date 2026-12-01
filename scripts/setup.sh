@@ -14,6 +14,11 @@ command -v docker >/dev/null || die "Docker non trovato: installa Docker Desktop
 docker compose version >/dev/null 2>&1 || die "Manca il plugin 'docker compose'."
 command -v curl >/dev/null || die "curl non trovato."
 
+tg() {  # tg METHOD: risposta JSON di Telegram. Il token passa a curl da stdin (-K -), mai negli argomenti.
+    printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$TRADER_TELEGRAM_BOT_TOKEN" "$1" \
+        | curl -sS --max-time 15 -K - 2>/dev/null || true
+}
+
 current() {  # valore già presente in .env (senza apici)
     [ -f "$ENV_FILE" ] || return 0
     { grep -E "^$1=" "$ENV_FILE" || true; } | tail -1 | cut -d= -f2- | sed -e "s/^'//" -e "s/'$//"
@@ -51,15 +56,48 @@ echo "La SEC chiede di identificarsi con nome e un indirizzo email (es. 'Mario R
 ask TRADER_SEC_USER_AGENT "Nome ed email per la SEC"
 
 say "== Telegram (approvazione degli ordini dal telefono) =="
-echo "Su Telegram apri @BotFather, invia /newbot, scegli un nome: ti dà un token."
-ask TRADER_TELEGRAM_BOT_TOKEN "Token del bot" secret
-TRADER_TELEGRAM_CHAT_ID="$(current TRADER_TELEGRAM_CHAT_ID)"
+echo "Su Telegram apri @BotFather, invia /newbot, scegli un nome: ti risponde con un token del tipo"
+echo "123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx. Se l'hai perso: @BotFather > /mybots > il tuo bot > API Token."
+old_token="$(current TRADER_TELEGRAM_BOT_TOKEN)"
+bot=""
+for attempt in 1 2 3; do
+    if [ -n "$old_token" ] && [ "$attempt" = 1 ]; then
+        read -r -s -p "Token del bot (non viene mostrato) [invio = mantieni quello attuale]: " value; echo
+        value="${value:-$old_token}"
+    else
+        read -r -s -p "Token del bot (incollalo e premi invio; non viene mostrato): " value; echo
+    fi
+    TRADER_TELEGRAM_BOT_TOKEN="$(printf '%s' "$value" | tr -d '[:space:]')"
+    if ! printf '%s' "$TRADER_TELEGRAM_BOT_TOKEN" | grep -Eq '^[0-9]{5,}:[A-Za-z0-9_-]{30,}$'; then
+        echo "  Non è un token valido (${#TRADER_TELEGRAM_BOT_TOKEN} caratteri letti): deve essere numeri, due punti e"
+        echo "  circa 35 caratteri. Copia solo il token dal messaggio di BotFather, senza altro testo."
+        continue
+    fi
+    me="$(tg getMe)"
+    if printf '%s' "$me" | grep -q '"ok":true'; then
+        bot="$(printf '%s' "$me" | grep -o '"username":"[^"]*"' | head -1 | cut -d'"' -f4)"
+        echo "  Token valido: bot @${bot}"
+        break
+    fi
+    why="$(printf '%s' "$me" | grep -o '"description":"[^"]*"' | cut -d'"' -f4)"
+    echo "  Telegram rifiuta il token (${why:-nessuna risposta}). Se l'hai rigenerato, vale solo l'ultimo:"
+    echo "  @BotFather > /mybots > il tuo bot > API Token."
+done
+[ -n "$bot" ] || die "Token Telegram non valido dopo 3 tentativi: ricopialo da @BotFather e rilancia lo script."
+
+if [ "$TRADER_TELEGRAM_BOT_TOKEN" != "$old_token" ]; then
+    TRADER_TELEGRAM_CHAT_ID=""  # new bot: find the chat again
+else
+    TRADER_TELEGRAM_CHAT_ID="$(current TRADER_TELEGRAM_CHAT_ID)"
+fi
 if [ -z "$TRADER_TELEGRAM_CHAT_ID" ]; then
-    echo "Ora apri la chat con il tuo bot su Telegram e inviagli /start (hai 2 minuti)."
+    echo "Ora apri https://t.me/${bot} su Telegram, premi Avvia (o invia /start). Hai 2 minuti."
     for _ in $(seq 1 40); do
-        # The token goes to curl through stdin (-K -), so it never appears in the process list.
-        resp="$(printf 'url = "https://api.telegram.org/bot%s/getUpdates"\n' "$TRADER_TELEGRAM_BOT_TOKEN" \
-            | curl -fsS --max-time 10 -K - || true)"
+        resp="$(tg getUpdates)"
+        if ! printf '%s' "$resp" | grep -q '"ok":true'; then
+            why="$(printf '%s' "$resp" | grep -o '"description":"[^"]*"' | cut -d'"' -f4)"
+            die "Telegram non risponde come previsto (${why:-nessuna risposta}). Rilancia lo script."
+        fi
         id="$(printf '%s' "$resp" | grep -o '"chat":{"id":[0-9]*' | head -1 | grep -o '[0-9]*$' || true)"
         name="$(printf '%s' "$resp" | grep -o '"first_name":"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
         if [ -n "$id" ]; then
@@ -73,7 +111,7 @@ if [ -z "$TRADER_TELEGRAM_CHAT_ID" ]; then
         fi
         sleep 3
     done
-    [ -n "$TRADER_TELEGRAM_CHAT_ID" ] || die "Nessun messaggio ricevuto dal bot: controlla il token e rilancia lo script."
+    [ -n "$TRADER_TELEGRAM_CHAT_ID" ] || die "Nessun messaggio ricevuto da @${bot}: invia /start al bot e rilancia lo script."
     echo "Chat privata confermata: $TRADER_TELEGRAM_CHAT_ID"
 fi
 
