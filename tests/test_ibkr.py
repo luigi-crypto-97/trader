@@ -272,3 +272,14 @@ def test_account_fallback_is_bounded_and_not_retried_every_call(ib: FakeIB) -> N
     broker.account()
     assert seen == [10.0]  # bounded, and the second call within a minute does not retry
     assert ib.RequestTimeout == 0  # type: ignore[attr-defined]
+
+
+def test_two_accounts_without_configuration_report_no_balance(ib: FakeIB) -> None:
+    ib.items = []
+    ib.managedAccounts = lambda: ["DU1", "DU2"]  # type: ignore[attr-defined]
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(account="DU1", tag="TotalCashValue", currency="USD", value="1000"),
+        NS(account="DU2", tag="TotalCashValue", currency="USD", value="50000"),
+    ]
+    assert IbkrBroker(ib, clock=lambda: NOW).account().equity == D("0")
+    assert IbkrBroker(ib, account="DU2", clock=lambda: NOW).account().equity == D("50000")

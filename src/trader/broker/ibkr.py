@@ -178,6 +178,9 @@ class IbkrBroker:
         account is queried: with several managed accounts and none configured, nothing is guessed."""
         cash_tags = ("TotalCashValue", "CashBalance", "SettledCash")
         account = self._resolved_account()
+        if not account and len(self.managed_accounts()) > 1:
+            log.warning("several IBKR accounts and none configured: set TRADER_IBKR_ACCOUNT")
+            return {}  # never mix the balances of different accounts
         out = self._collect(self.ib.accountValues(account or self.account_id), account)
         if any(tag in cash_tags for tag, _ in out) or not account:
             if not account and not out:
