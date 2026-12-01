@@ -206,3 +206,19 @@ def test_cash_by_currency_lists_real_currencies(ib: FakeIB) -> None:
         NS(tag="TotalCashValue", currency="USD", value="0"),
     ]
     assert IbkrBroker(ib, clock=lambda: NOW).cash_by_currency() == {"EUR": D("1000000")}
+
+
+def test_account_falls_back_when_startup_download_is_missing(ib: FakeIB) -> None:
+    ib.accountValues = lambda account="": []  # type: ignore[method-assign]
+    requested: list[str] = []
+    ib.managedAccounts = lambda: ["DU1234567"]  # type: ignore[attr-defined]
+    ib.reqAccountUpdates = lambda account: requested.append(account)  # type: ignore[attr-defined]
+    ib.accountSummary = lambda account="": [  # type: ignore[attr-defined]
+        NS(account="DU1234567", tag="TotalCashValue", currency="USD", value="1000"),
+        NS(account="DU1234567", tag="SettledCash", currency="USD", value="1000"),
+        NS(account="OTHER", tag="TotalCashValue", currency="USD", value="999999"),
+    ]
+    ib.items = []
+    acct = IbkrBroker(ib, clock=lambda: NOW).account()
+    assert requested == ["DU1234567"]
+    assert acct.settled_cash == D("1000") and acct.equity == D("1000")

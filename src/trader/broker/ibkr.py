@@ -137,14 +137,53 @@ class IbkrBroker:
         return self._contracts[key]
 
     # --------------------------------------------------------------- account
-    def _account_values(self) -> dict[tuple[str, str], Decimal]:
+    @staticmethod
+    def _collect(values: Any, account: str = "") -> dict[tuple[str, str], Decimal]:
         out: dict[tuple[str, str], Decimal] = {}
-        for v in self.ib.accountValues(self.account_id):
+        for v in values or []:
+            if account and getattr(v, "account", account) not in (account, "All"):
+                continue
             try:
                 out[(v.tag, v.currency)] = Decimal(str(v.value))
             except (ArithmeticError, ValueError):
                 continue
         return out
+
+    def _resolved_account(self) -> str:
+        if self.account_id:
+            return self.account_id
+        managed: list[str] = list(getattr(self.ib, "managedAccounts", list)())
+        return managed[0] if len(managed) == 1 else ""
+
+    def _account_values(self) -> dict[tuple[str, str], Decimal]:
+        """Account values; if the start-up download did not arrive (it can time out on paper
+        accounts), ask again for account updates and, failing that, for the account summary."""
+        cash_tags = ("TotalCashValue", "CashBalance", "SettledCash")
+        out = self._collect(self.ib.accountValues(self.account_id))
+        if any(tag in cash_tags for tag, _ in out):
+            return out
+        account = self._resolved_account()
+        if account and hasattr(self.ib, "reqAccountUpdates"):
+            try:
+                self.ib.reqAccountUpdates(account)  # blocks until the account download ends
+            except Exception as exc:  # pragma: no cover - depends on the gateway
+                log.warning("account updates for %s failed: %s", account, exc)
+            out = self._collect(self.ib.accountValues(account))
+            if any(tag in cash_tags for tag, _ in out):
+                return out
+        if hasattr(self.ib, "accountSummary"):
+            try:
+                summary = self._collect(self.ib.accountSummary(account), account)
+            except Exception as exc:  # pragma: no cover - depends on the gateway
+                log.warning("account summary failed: %s", exc)
+                summary = {}
+            out.update(summary)
+        if not any(tag in cash_tags for tag, _ in out):
+            log.warning("IBKR sent no cash values for account %r", account or "(default)")
+        return out
+
+    def managed_accounts(self) -> list[str]:
+        return list(getattr(self.ib, "managedAccounts", list)())
 
     def cash_by_currency(self) -> dict[str, Decimal]:
         """Cash balance per currency (diagnostics: the system trades only with USD cash)."""

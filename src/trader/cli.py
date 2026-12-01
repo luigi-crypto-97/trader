@@ -211,10 +211,10 @@ def doctor() -> None:
                         f": nessun dollaro sul conto (liquidità in {', '.join(others)}). Il sistema compra "
                         "solo con USD: converti l'importo da usare (es. 1.000 USD) con un ordine di cambio"
                     )
+                    accounts: list[str] = getattr(rt.broker, "managed_accounts", list)()
+                    visible = ", ".join(accounts) or "nessuno"
                     checks["ibkr_connection"] += (
-                        no_usd
-                        if others
-                        else ": conto senza liquidità (reset del conto paper ancora in corso?)"
+                        no_usd if others else f": IBKR non ha inviato saldi (conti visibili: {visible})"
                     )
                 q = rt.broker.quote("SPY")
                 if q is None:
