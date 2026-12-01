@@ -242,6 +242,49 @@ def doctor() -> None:
     _out(checks)
 
 
+@app.command("ibkr-check")
+def ibkr_check(wait: Annotated[int, typer.Option(help="Secondi di attesa per ogni richiesta")] = 30) -> None:
+    """Diagnostica IBKR: mostra cosa invia IB Gateway sul conto (saldi per valuta), senza ordini."""
+    from ib_async import IB
+
+    s = Settings()
+    if s.broker != "ibkr":
+        raise typer.BadParameter("serve TRADER_BROKER=ibkr")
+    tags = {"NetLiquidation", "TotalCashValue", "CashBalance", "SettledCash", "AvailableFunds", "BuyingPower"}
+
+    def show(label: str, values: Any) -> list[str]:
+        rows = sorted(
+            f"{v.account} {v.tag} {v.currency} {v.value}"
+            for v in values or []
+            if getattr(v, "tag", "") in tags
+        )
+        typer.echo(f"--- {label}: {len(list(values or []))} valori, {len(rows)} di saldo")
+        for r in rows:
+            typer.echo("  " + r)
+        return rows
+
+    ib = IB()
+    ib.RequestTimeout = wait
+    ib.connect(s.ibkr_host, s.ibkr_port, clientId=s.ibkr_client_id + 2, timeout=wait)
+    try:
+        accounts = ib.managedAccounts()
+        typer.echo(f"conti: {accounts}  (configurato: {s.ibkr_account or 'nessuno'})")
+        show("valori al collegamento", ib.accountValues())
+        account = s.ibkr_account or (accounts[0] if len(accounts) == 1 else "")
+        if account:
+            try:
+                ib.reqAccountUpdates(account)
+            except Exception as exc:
+                typer.echo(f"reqAccountUpdates: {type(exc).__name__} {exc}")
+            show("dopo reqAccountUpdates", ib.accountValues(account))
+        try:
+            show("account summary", ib.accountSummary(account))
+        except Exception as exc:
+            typer.echo(f"accountSummary: {type(exc).__name__} {exc}")
+    finally:
+        ib.disconnect()
+
+
 @app.command()
 def kill(
     state: Annotated[str, typer.Argument(help="on | off")],
