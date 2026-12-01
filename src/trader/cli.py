@@ -224,7 +224,8 @@ def doctor() -> None:
                 else:
                     age = (datetime.now(UTC) - q.ts).total_seconds()
                     lag = rt.limits.delayed_quote_lag_seconds if q.delayed else 0
-                    if q.delayed and rt.limits.accept_delayed_quotes and age <= lag + 300:
+                    limit_age = rt.limits.max_quote_age_seconds + lag
+                    if q.delayed and rt.limits.accept_delayed_quotes and age <= limit_age:
                         checks["market_data"] = (
                             f"ok, SPY {q.bid}/{q.ask} "
                             "(dati ritardati di 15 minuti, accettati solo sul conto paper)"

@@ -320,3 +320,65 @@ def test_runtime_accepts_delayed_data_only_on_paper(monkeypatch: pytest.MonkeyPa
         assert rt.system.limits.accept_delayed_quotes is expected
         assert types == ([3] if expected else [])
         rt.db.engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("configured", "managed", "setting", "expected"),
+    [
+        (None, ["DU7654321"], False, False),  # setting off
+        ("DU1", ["U7654321"], True, False),  # configured paper id not managed by this gateway
+        (None, ["DU1", "U2"], True, False),  # mixed session
+        ("DU1", ["DU1", "DU2"], True, True),  # paper-only session, configured account managed
+    ],
+)
+def test_delayed_data_needs_a_verified_paper_only_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    configured: str | None,
+    managed: list[str],
+    setting: bool,
+    expected: bool,
+) -> None:
+    from trader.config import Settings
+    from trader.runtime import build_runtime
+
+    fake = FakeIB()
+    fake.managedAccounts = lambda: managed  # type: ignore[attr-defined]
+    types: list[int] = []
+    fake.reqMarketDataType = types.append  # type: ignore[attr-defined]
+    monkeypatch.setattr(
+        IbkrBroker, "connect", classmethod(lambda cls, *a, **k: cls(fake, account=configured))
+    )
+    s = Settings(
+        _env_file=None,  # type: ignore[call-arg]
+        db_url=f"sqlite:///{tmp_path / 'p.sqlite'}",
+        broker="ibkr",
+        paper_accept_delayed_data=setting,
+    )
+    rt = build_runtime(s)
+    assert rt.limits.accept_delayed_quotes is expected and rt.system.limits.accept_delayed_quotes is expected
+    assert types == ([3] if expected else [])
+    rt.db.engine.dispose()
+
+
+def test_cached_adv_needs_enough_recent_sessions(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    from trader.data.prices import PriceCache
+    from trader.marketdata import Bar
+    from trader.runtime import cached_adv
+
+    cache = PriceCache(tmp_path)
+    day, written = date(2026, 11, 27), 0
+    while written < 20:
+        if day.weekday() < 5:
+            bars = {} if written == 3 else {"ACME": Bar(day, D("10"), D("10"), D("10"), D("10"), D("1000"))}
+            cache.write(day, bars)  # one empty file: a holiday
+            written += 1
+        day -= timedelta(days=1)
+    now = datetime(2026, 11, 30, 15, tzinfo=UTC)
+    assert cached_adv(tmp_path, clock=lambda: now)("ACME") == D("10000")  # 19 sessions with data
+    assert cached_adv(tmp_path, clock=lambda: now)("NOPE") is None
+    assert cached_adv(tmp_path, sessions=60, clock=lambda: now)("ACME") is None  # fewer than half
+    later = datetime(2026, 12, 10, 15, tzinfo=UTC)
+    assert cached_adv(tmp_path, clock=lambda: later)("ACME") is None  # stale cache

@@ -285,6 +285,13 @@ class IbkrBroker:
     def trading_account(self) -> str:
         return self._resolved_account()
 
+    def is_paper_only(self) -> bool:
+        """True only if every account this gateway session manages is a paper account and the
+        account the system trades is one of them (a configured id is never trusted on its own)."""
+        managed = self.managed_accounts()
+        account = self._resolved_account()
+        return bool(managed) and account in managed and all(is_paper_account(a) for a in managed)
+
     def use_delayed_data(self) -> None:
         """Ask for delayed data where no subscription exists (real-time is still sent when there is)."""
         self.ib.reqMarketDataType(3)

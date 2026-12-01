@@ -16,7 +16,7 @@ from trader.audit import AuditLog
 from trader.broker.base import NEW_YORK, Broker
 from trader.broker.commissions import IbkrTieredUS
 from trader.broker.simulated import SimulatedBroker
-from trader.config import RiskLimits, Settings
+from trader.config import MAX_DELAYED_LAG_SECONDS, RiskLimits, Settings
 from trader.db import Database
 from trader.domain import Signal
 from trader.pipeline import TradingSystem
@@ -225,15 +225,28 @@ class Runtime:
 ADV_SESSIONS = 20
 
 
-def cached_adv(cache_dir: Path, sessions: int = ADV_SESSIONS) -> Callable[[str], Decimal | None]:
-    """Average dollar volume over the last ``sessions`` cached Massive sessions (None with fewer
-    than half of them). Used when the broker serves no daily history."""
+ADV_MAX_AGE_DAYS = 7  # the newest cached session must be this recent (calendar days)
+
+
+def cached_adv(
+    cache_dir: Path,
+    sessions: int = ADV_SESSIONS,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Callable[[str], Decimal | None]:
+    """Average dollar volume over the last ``sessions`` cached Massive sessions; None with fewer
+    than half of them or when the cache is stale (newest session older than ADV_MAX_AGE_DAYS).
+    Used when the broker serves no daily history. Only closed sessions are ever cached."""
     from trader.data.prices import PriceCache
 
     def adv(ticker: str) -> Decimal | None:
         cache = PriceCache(cache_dir)
+        today = clock().astimezone(NEW_YORK).date()
+        days = [d for d in cache.days() if d < today]
+        if not days or (today - days[-1]).days > ADV_MAX_AGE_DAYS:
+            return None
         values: list[Decimal] = []
-        for day in reversed(cache.days()[-(sessions + 10) :]):
+        for day in reversed(days[-(sessions + 10) :]):
             bar = cache.read(day, {ticker}).get(ticker)
             if bar is not None and bar.volume and bar.close:
                 values.append(bar.close * bar.volume)
@@ -250,7 +263,8 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
     settings = settings or Settings()
     db = Database(settings.db_url)
     audit = AuditLog(db)
-    limits = settings.risk_limits()
+    # Delayed quotes are never accepted unless the IBKR branch below verifies a paper-only session.
+    limits = settings.risk_limits().model_copy(update={"accept_delayed_quotes": False})
     commissions = IbkrTieredUS()
     clock: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731
     broker: Broker
@@ -268,7 +282,7 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
                 slippage_bps=settings.sim_slippage_bps,
             )
     else:
-        from trader.broker.ibkr import IbkrBroker, is_paper_account
+        from trader.broker.ibkr import IbkrBroker
 
         ibkr = IbkrBroker.connect(
             settings.ibkr_host,
@@ -277,15 +291,22 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             settings.ibkr_account,
             settings.ibkr_market_data_type,
         )
-        ibkr.adv_fallback = cached_adv(settings.massive_cache_dir)
+        ibkr.adv_fallback = cached_adv(settings.massive_cache_dir, clock=clock)
         if settings.paper_accept_delayed_data:
-            account = ibkr.trading_account()
-            if is_paper_account(account):
+            if ibkr.is_paper_only():
                 ibkr.use_delayed_data()
-                limits = limits.model_copy(update={"accept_delayed_quotes": True})
-                log.info("paper account %s: delayed quotes accepted for entries", account)
+                limits = limits.model_copy(
+                    update={
+                        "accept_delayed_quotes": True,
+                        "delayed_quote_lag_seconds": MAX_DELAYED_LAG_SECONDS,
+                    }
+                )
+                log.info("paper account %s: delayed quotes accepted for entries", ibkr.trading_account())
             else:
-                log.warning("TRADER_PAPER_ACCEPT_DELAYED_DATA ignored: %r is not a paper account", account)
+                log.warning(
+                    "TRADER_PAPER_ACCEPT_DELAYED_DATA ignored: accounts %s are not all paper accounts",
+                    ibkr.managed_accounts() or "(none)",
+                )
         broker = ibkr
     telegram = None
     if settings.telegram_bot_token and settings.telegram_chat_id:

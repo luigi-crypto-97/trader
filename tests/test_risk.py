@@ -387,3 +387,15 @@ def test_delayed_quotes_accepted_only_with_the_paper_flag(make_quote, make_accou
     assert "quote_fresh" in failed(
         engine(paper).evaluate(buy(), quote=live_stale, account=make_account(), state=CLEAN, now=now)
     )
+
+
+def test_delayed_quote_settings_cannot_come_from_a_file(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = tmp_path / "risk.yaml"
+    cfg.write_text("accept_delayed_quotes: true\n")
+    with pytest.raises(ValueError, match="cannot be set in a file"):
+        load_risk_limits(cfg)
+    cfg.write_text("delayed_quote_lag_seconds: 86400\n")
+    with pytest.raises(ValueError):
+        load_risk_limits(cfg)
+    with pytest.raises(ValueError):
+        RiskLimits(delayed_quote_lag_seconds=86400)

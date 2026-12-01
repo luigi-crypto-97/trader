@@ -15,6 +15,9 @@ from trader.domain import normalize_ticker
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+MAX_DELAYED_LAG_SECONDS = 900  # IBKR delayed US quotes are 15 minutes late
+
+
 class RiskLimits(BaseModel):
     """Hard limits enforced by the deterministic risk engine.
 
@@ -109,6 +112,8 @@ class RiskLimits(BaseModel):
             raise ValueError("max_positions and max_orders_per_day must be >= 1")
         if self.capital_cap is not None and self.capital_cap <= 0:
             raise ValueError("capital_cap must be positive (or omitted for no cap)")
+        if not 0 <= self.delayed_quote_lag_seconds <= MAX_DELAYED_LAG_SECONDS:
+            raise ValueError(f"delayed_quote_lag_seconds must be within [0, {MAX_DELAYED_LAG_SECONDS}]")
         return self
 
     def sizing_equity(self, equity: Decimal) -> Decimal:
@@ -134,6 +139,10 @@ def load_restricted_list(path: Path) -> tuple[str, ...]:
     return tuple(sorted(tickers))
 
 
+# Set only by the runtime on verified IBKR paper accounts, never from a file.
+RUNTIME_ONLY_LIMITS = frozenset({"accept_delayed_quotes", "delayed_quote_lag_seconds"})
+
+
 def load_risk_limits(path: Path, restricted_path: Path | None = None) -> RiskLimits:
     data: dict[str, object] = {}
     if path.exists():
@@ -141,6 +150,9 @@ def load_risk_limits(path: Path, restricted_path: Path | None = None) -> RiskLim
         if not isinstance(loaded, dict):
             raise ValueError(f"{path}: expected a mapping at top level")
         data = {str(k): v for k, v in loaded.items()}
+        forbidden = RUNTIME_ONLY_LIMITS & set(data)
+        if forbidden:
+            raise ValueError(f"{path}: {sorted(forbidden)} cannot be set in a file (paper accounts only)")
     if restricted_path is not None:
         extra = load_restricted_list(restricted_path)
         existing = data.get("restricted") or []
