@@ -202,6 +202,8 @@ def doctor() -> None:
                 checks["ibkr_connection"] = f"ok, equity {acct.equity} USD"
                 if limits.capital_cap is not None and acct.equity > limits.capital_cap:
                     checks["ibkr_connection"] += f" (il sistema ne usa {limits.capital_cap}: capital_cap)"
+                if getattr(rt.broker, "paper_usd_per", None) is not None:
+                    checks["ibkr_connection"] += " (conto paper: liquidità non in USD valutata al cambio BCE)"
                 cash: dict[str, Decimal] = getattr(rt.broker, "cash_by_currency", dict)()
                 if cash:
                     checks["ibkr_cash"] = ", ".join(f"{c} {v}" for c, v in sorted(cash.items()))

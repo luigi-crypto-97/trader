@@ -103,6 +103,8 @@ class IbkrBroker:
         self.settle_wait = settle_wait
         self._fallback_at = -FALLBACK_RETRY
         self.adv_fallback: Callable[[str], Decimal | None] | None = None
+        # Set by the runtime only on verified paper-only sessions: USD per unit of a currency.
+        self.paper_usd_per: Callable[[str], Decimal | None] | None = None
         self._contracts: dict[str, Any] = {}
         self._adv: dict[tuple[str, date], Decimal | None] = {}
 
@@ -215,15 +217,39 @@ class IbkrBroker:
     def cash_by_currency(self) -> dict[str, Decimal]:
         """Cash balance per currency (diagnostics: the system trades only with USD cash)."""
         self._require_connection()
-        vals = self._account_values()
+        return self._cash_per_currency(self._account_values())
+
+    @staticmethod
+    def _cash_per_currency(vals: dict[tuple[str, str], Decimal]) -> dict[str, Decimal]:
         cash = {cur: val for (tag, cur), val in vals.items() if tag == "CashBalance" and cur != "BASE"}
         if not cash:  # some sessions only send totals, in the base currency
             cash = {cur: val for (tag, cur), val in vals.items() if tag == "TotalCashValue" and cur != "BASE"}
         return cash
 
+    def _paper_cash_in_usd(self, vals: dict[tuple[str, str], Decimal]) -> Decimal:
+        """Paper accounts only: all cash valued in USD at the reference rate (IBKR does not let a
+        paper account convert currencies). A currency without a rate is left out (conservative)."""
+        assert self.paper_usd_per is not None
+        total = Decimal("0")
+        for cur, amount in self._cash_per_currency(vals).items():
+            rate = Decimal("1") if cur == "USD" else self.paper_usd_per(cur)
+            if rate is None or rate <= 0:
+                log.warning("no USD rate for %s: its cash is not counted", cur)
+                continue
+            total += amount * rate
+        return total.quantize(Decimal("0.01"))
+
     def account(self) -> AccountSnapshot:
         self._require_connection()
         vals = self._account_values()
+        if self.paper_usd_per is not None:
+            paper_cash = self._paper_cash_in_usd(vals)
+            return AccountSnapshot(
+                ts=self.clock(),
+                settled_cash=max(paper_cash, Decimal("0")),
+                unsettled_cash=Decimal("0"),
+                positions=self._positions(),
+            )
         total_usd = vals.get(("TotalCashValue", "USD"), Decimal("0"))
         settled = vals.get(("SettledCash", "USD"))
         if settled is None and vals.get(("TotalCashValue", "BASE")) == total_usd:
@@ -232,6 +258,14 @@ class IbkrBroker:
             avail = vals.get(("AvailableFunds", "USD"))
             settled = min(total_usd, avail) if avail is not None else total_usd
         settled = max(settled, Decimal("0"))
+        return AccountSnapshot(
+            ts=self.clock(),
+            settled_cash=settled,
+            unsettled_cash=max(total_usd - settled, Decimal("0")),
+            positions=self._positions(),
+        )
+
+    def _positions(self) -> dict[str, Position]:
         positions: dict[str, Position] = {}
         for item in self.ib.portfolio(self.account_id):
             c = item.contract
@@ -247,12 +281,7 @@ class IbkrBroker:
                 avg_cost=Decimal(str(item.averageCost)),
                 market_price=_num(item.marketPrice),
             )
-        return AccountSnapshot(
-            ts=self.clock(),
-            settled_cash=settled,
-            unsettled_cash=max(total_usd - settled, Decimal("0")),
-            positions=positions,
-        )
+        return positions
 
     # ----------------------------------------------------------- market data
     def _average_dollar_volume(self, ticker: str, contract: Any) -> Decimal | None:

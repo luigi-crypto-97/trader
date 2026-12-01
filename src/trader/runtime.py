@@ -259,6 +259,31 @@ def cached_adv(
     return adv
 
 
+def ecb_usd_per(
+    db: Database, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+) -> Callable[[str], Decimal | None]:
+    """USD per one unit of ``currency`` at the ECB reference rate of the day (cached in the
+    database); None when no rate can be obtained."""
+    from trader.data.fx import FxError, FxRates
+
+    fx = FxRates(db)
+    memo: dict[tuple[str, date], Decimal | None] = {}
+
+    def usd_per(currency: str) -> Decimal | None:
+        cur = currency.upper()
+        day = clock().date()
+        if (cur, day) not in memo:
+            try:
+                usd = fx.rate("USD", day)  # USD per 1 EUR
+                memo[(cur, day)] = usd if cur == "EUR" else usd / fx.rate(cur, day)
+            except (FxError, OSError, ValueError, RuntimeError) as exc:
+                log.warning("no ECB rate for %s: %s", cur, exc)
+                memo[(cur, day)] = None
+        return memo[(cur, day)]
+
+    return usd_per
+
+
 def build_runtime(settings: Settings | None = None) -> Runtime:
     settings = settings or Settings()
     db = Database(settings.db_url)
@@ -292,6 +317,9 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
             settings.ibkr_market_data_type,
         )
         ibkr.adv_fallback = cached_adv(settings.massive_cache_dir, clock=clock)
+        if ibkr.is_paper_only():
+            # IBKR paper accounts cannot convert currencies: value EUR (or other) cash in USD.
+            ibkr.paper_usd_per = ecb_usd_per(db, clock=clock)
         if settings.paper_accept_delayed_data:
             if ibkr.is_paper_only():
                 ibkr.use_delayed_data()

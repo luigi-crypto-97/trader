@@ -413,3 +413,47 @@ def test_cash_by_currency_falls_back_to_totals_in_base_currency(ib: FakeIB) -> N
     broker = IbkrBroker(ib, clock=lambda: NOW)
     assert broker.cash_by_currency() == {"EUR": D("1000.00")}
     assert broker.account().equity == D("0")  # euros are not dollars: nothing to buy US stocks with
+
+
+def test_paper_cash_in_other_currencies_is_valued_in_usd(ib: FakeIB) -> None:
+    ib.items = []
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(account="DU1", tag="TotalCashValue", currency="EUR", value="1000.00")
+    ]
+    live = IbkrBroker(ib, clock=lambda: NOW)
+    assert live.account().equity == D("0")  # never on a non-paper session
+    paper = IbkrBroker(ib, clock=lambda: NOW)
+    paper.paper_usd_per = lambda c: D("1.16") if c == "EUR" else None
+    acct = paper.account()
+    assert acct.settled_cash == D("1160.00") and acct.unsettled_cash == D("0")
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(account="DU1", tag="CashBalance", currency="EUR", value="1000"),
+        NS(account="DU1", tag="CashBalance", currency="USD", value="-100"),
+        NS(account="DU1", tag="CashBalance", currency="BASE", value="913.79"),
+    ]
+    assert paper.account().settled_cash == D("1060.00")  # bought USD stock: negative USD offsets
+    paper.paper_usd_per = lambda c: None  # no rate: the currency is not counted
+    assert paper.account().settled_cash == D("0")
+
+
+def test_ecb_usd_per_uses_cached_reference_rates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import date
+
+    from trader.data.fx import EcbClient, FxError
+    from trader.db import Database, FxRateRow
+    from trader.runtime import ecb_usd_per
+
+    db = Database(f"sqlite:///{tmp_path / 'fx.sqlite'}")
+    day = date(2026, 11, 30)
+    with db.session() as s:
+        s.add(FxRateRow(currency="USD", day=day, rate=D("1.16")))
+        s.add(FxRateRow(currency="GBP", day=day, rate=D("0.85")))
+
+    def offline(self: EcbClient, currency: str, start: date, end: date) -> dict[date, D]:
+        raise FxError("offline")
+
+    monkeypatch.setattr(EcbClient, "fetch", offline)
+    usd_per = ecb_usd_per(db, clock=lambda: datetime(2026, 11, 30, 15, tzinfo=UTC))
+    assert usd_per("EUR") == D("1.16")
+    assert usd_per("GBP") == D("1.16") / D("0.85")
+    assert usd_per("CHF") is None
