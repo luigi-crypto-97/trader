@@ -218,7 +218,13 @@ def doctor() -> None:
             finally:
                 rt.close()
         except Exception as exc:
-            checks["ibkr_connection"] = f"ERRORE: {exc}"
+            hint = (
+                " (IB Gateway non ha completato il login: attendi 2-3 minuti, approva l'eventuale richiesta "
+                "su IBKR Mobile, controlla `docker compose logs ib-gateway`)"
+                if isinstance(exc, TimeoutError | ConnectionError)
+                else ""
+            )
+            checks["ibkr_connection"] = f"ERRORE: {type(exc).__name__} {exc}".rstrip() + hint
     _out(checks)
 
 
