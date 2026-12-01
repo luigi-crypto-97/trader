@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -39,6 +40,8 @@ log = logging.getLogger(__name__)
 
 DELAYED_DATA_TYPES = frozenset({3, 4})  # 3 delayed, 4 delayed-frozen (IBKR API)
 DELAYED_DATA_LAG = timedelta(minutes=15)
+FALLBACK_TIMEOUT = 10.0  # seconds per account fallback request
+FALLBACK_RETRY = 60.0  # seconds between fallback attempts
 
 UNSET_DOUBLE = 1.7976931348623157e308
 _STATUS = {
@@ -97,6 +100,7 @@ class IbkrBroker:
         self.account_id = account or ""
         self.clock = clock
         self.settle_wait = settle_wait
+        self._fallback_at = -FALLBACK_RETRY
         self._contracts: dict[str, Any] = {}
         self._adv: dict[tuple[str, date], Decimal | None] = {}
 
@@ -139,9 +143,11 @@ class IbkrBroker:
     # --------------------------------------------------------------- account
     @staticmethod
     def _collect(values: Any, account: str = "") -> dict[tuple[str, str], Decimal]:
+        """(tag, currency) -> value. With ``account`` only that account's rows are kept: aggregate
+        ("All") or other accounts' rows never leak into the balance."""
         out: dict[tuple[str, str], Decimal] = {}
         for v in values or []:
-            if account and getattr(v, "account", account) not in (account, "All"):
+            if account and getattr(v, "account", None) != account:
                 continue
             try:
                 out[(v.tag, v.currency)] = Decimal(str(v.value))
@@ -150,36 +156,52 @@ class IbkrBroker:
         return out
 
     def _resolved_account(self) -> str:
+        """The configured account, or the only managed one; empty when it is ambiguous."""
         if self.account_id:
             return self.account_id
         managed: list[str] = list(getattr(self.ib, "managedAccounts", list)())
         return managed[0] if len(managed) == 1 else ""
 
+    def _bounded(self, call: Callable[[], Any]) -> Any:
+        """Run a blocking ib_async request with a time limit (RequestTimeout 0 means no limit)."""
+        previous = getattr(self.ib, "RequestTimeout", 0)
+        try:
+            self.ib.RequestTimeout = FALLBACK_TIMEOUT
+            return call()
+        finally:
+            self.ib.RequestTimeout = previous
+
     def _account_values(self) -> dict[tuple[str, str], Decimal]:
-        """Account values; if the start-up download did not arrive (it can time out on paper
-        accounts), ask again for account updates and, failing that, for the account summary."""
+        """Account values. If the start-up download did not arrive (it can time out on paper
+        accounts), ask again for account updates and, failing that, for the account summary, both
+        with a time limit and at most once every FALLBACK_RETRY seconds. Only an unambiguous
+        account is queried: with several managed accounts and none configured, nothing is guessed."""
         cash_tags = ("TotalCashValue", "CashBalance", "SettledCash")
-        out = self._collect(self.ib.accountValues(self.account_id))
-        if any(tag in cash_tags for tag, _ in out):
-            return out
         account = self._resolved_account()
-        if account and hasattr(self.ib, "reqAccountUpdates"):
+        out = self._collect(self.ib.accountValues(account or self.account_id), account)
+        if any(tag in cash_tags for tag, _ in out) or not account:
+            if not account and not out:
+                log.warning("several IBKR accounts and none configured: set TRADER_IBKR_ACCOUNT")
+            return out
+        now = time.monotonic()
+        if now - self._fallback_at < FALLBACK_RETRY:
+            return out
+        self._fallback_at = now
+        if hasattr(self.ib, "reqAccountUpdates"):
             try:
-                self.ib.reqAccountUpdates(account)  # blocks until the account download ends
-            except Exception as exc:  # pragma: no cover - depends on the gateway
-                log.warning("account updates for %s failed: %s", account, exc)
-            out = self._collect(self.ib.accountValues(account))
+                self._bounded(lambda: self.ib.reqAccountUpdates(account))
+            except Exception as exc:  # depends on the gateway
+                log.warning("account updates for %s failed: %s", account, type(exc).__name__)
+            out = self._collect(self.ib.accountValues(account), account)
             if any(tag in cash_tags for tag, _ in out):
                 return out
         if hasattr(self.ib, "accountSummary"):
             try:
-                summary = self._collect(self.ib.accountSummary(account), account)
-            except Exception as exc:  # pragma: no cover - depends on the gateway
-                log.warning("account summary failed: %s", exc)
-                summary = {}
-            out.update(summary)
+                out.update(self._collect(self._bounded(lambda: self.ib.accountSummary(account)), account))
+            except Exception as exc:  # depends on the gateway
+                log.warning("account summary for %s failed: %s", account, type(exc).__name__)
         if not any(tag in cash_tags for tag, _ in out):
-            log.warning("IBKR sent no cash values for account %r", account or "(default)")
+            log.warning("IBKR sent no cash values for account %s", account)
         return out
 
     def managed_accounts(self) -> list[str]:

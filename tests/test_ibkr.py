@@ -222,3 +222,53 @@ def test_account_falls_back_when_startup_download_is_missing(ib: FakeIB) -> None
     acct = IbkrBroker(ib, clock=lambda: NOW).account()
     assert requested == ["DU1234567"]
     assert acct.settled_cash == D("1000") and acct.equity == D("1000")
+
+
+def test_account_fallback_never_reads_another_or_aggregate_account(ib: FakeIB) -> None:
+    ib.items = []
+    ib.accountValues = lambda account="": []  # type: ignore[method-assign]
+    calls: list[str] = []
+    ib.reqAccountUpdates = lambda account: calls.append(account)  # type: ignore[attr-defined]
+    summary = [
+        NS(account="DU1", tag="TotalCashValue", currency="USD", value="1000"),
+        NS(account="All", tag="TotalCashValue", currency="USD", value="999999"),
+        NS(account="DU2", tag="SettledCash", currency="USD", value="555555"),
+    ]
+    ib.accountSummary = lambda account="": summary  # type: ignore[attr-defined]
+    # Two managed accounts and none configured: nothing is guessed.
+    ib.managedAccounts = lambda: ["DU1", "DU2"]  # type: ignore[attr-defined]
+    assert IbkrBroker(ib, clock=lambda: NOW).account().settled_cash == D("0") and calls == []
+    # Configured account: only its own rows, never "All" or DU2.
+    acct = IbkrBroker(ib, account="DU1", clock=lambda: NOW).account()
+    assert acct.equity == D("1000") and acct.settled_cash == D("1000")
+
+
+def test_account_fallback_summary_in_base_currency_is_not_usd(ib: FakeIB) -> None:
+    ib.items = []
+    ib.accountValues = lambda account="": []  # type: ignore[method-assign]
+    ib.managedAccounts = lambda: ["DU1"]  # type: ignore[attr-defined]
+    ib.reqAccountUpdates = lambda account: None  # type: ignore[attr-defined]
+    ib.accountSummary = lambda account="": [  # type: ignore[attr-defined]
+        NS(account="DU1", tag="TotalCashValue", currency="EUR", value="1000")
+    ]
+    assert IbkrBroker(ib, clock=lambda: NOW).account().settled_cash == D("0")
+
+
+def test_account_fallback_is_bounded_and_not_retried_every_call(ib: FakeIB) -> None:
+    ib.items = []
+    ib.accountValues = lambda account="": []  # type: ignore[method-assign]
+    ib.managedAccounts = lambda: ["DU1"]  # type: ignore[attr-defined]
+    ib.RequestTimeout = 0  # type: ignore[attr-defined]
+    seen: list[float] = []
+
+    def slow(account: str) -> None:
+        seen.append(ib.RequestTimeout)  # type: ignore[attr-defined]
+        raise TimeoutError
+
+    ib.reqAccountUpdates = slow  # type: ignore[attr-defined]
+    ib.accountSummary = lambda account="": []  # type: ignore[attr-defined]
+    broker = IbkrBroker(ib, clock=lambda: NOW)
+    broker.account()
+    broker.account()
+    assert seen == [10.0]  # bounded, and the second call within a minute does not retry
+    assert ib.RequestTimeout == 0  # type: ignore[attr-defined]
