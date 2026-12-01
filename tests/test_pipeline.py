@@ -674,3 +674,57 @@ def test_entry_sent_is_notified(env) -> None:  # type: ignore[no-untyped-def]
     system.decide(sig.id, approve=True, actor="tester")
     assert system.run_cycle().executed == 1
     assert any(m.startswith("Ordine inviato: ACME BUY") for m in notifier.messages)
+
+
+def test_cancelled_after_a_partial_fill_stays_ordered(env) -> None:  # type: ignore[no-untyped-def]
+    from trader.domain import OrderResult, SignalStatus
+
+    system, broker, _clock, notifier = env
+    sig = make_signal()
+    system.submit_signal(sig)
+    system.run_cycle()
+    system.decide(sig.id, approve=True, actor="tester")
+    broker.place = lambda order: OrderResult(  # type: ignore[method-assign]
+        client_order_id=order.client_order_id,
+        broker_order_id="1",
+        status=OrderStatus.CANCELLED,
+        filled_qty=D("0.5"),
+        message="remainder cancelled",
+    )
+    assert system.run_cycle().executed == 1
+    row = system.get_signal(sig.id)
+    assert row is not None and row["status"] == SignalStatus.ORDERED.value
+    assert not any("NON accettato" in m for m in notifier.messages)
+    assert any("eseguito in parte" in m for m in notifier.messages)
+
+
+def test_entry_survives_a_failing_notifier(tmp_path: Path) -> None:
+    from trader.domain import SignalStatus
+
+    class Raising:
+        def notify_pending(self, signal: dict[str, object]) -> None:
+            raise ConnectionError("telegram down")
+
+        def notify(self, text: str) -> None:
+            raise ConnectionError("telegram down")
+
+    clock = Clock(NOW)
+    db = Database(f"sqlite:///{tmp_path / 'n.sqlite'}")
+    broker = SimulatedBroker(settled_cash=D("1000"), clock=clock, slippage_bps=D("0"))
+    broker.set_quote(quote("ACME", "50", clock()))
+    system = TradingSystem(
+        db=db,
+        broker=broker,
+        limits=RiskLimits(),
+        commissions=IbkrTieredUS(),
+        audit=AuditLog(db),
+        notifier=Raising(),
+        clock=clock,
+    )
+    sig = make_signal()
+    system.submit_signal(sig)
+    system.run_cycle()
+    system.decide(sig.id, approve=True, actor="tester")
+    assert system.run_cycle().executed == 1
+    row = system.get_signal(sig.id)
+    assert row is not None and row["status"] == SignalStatus.ORDERED.value

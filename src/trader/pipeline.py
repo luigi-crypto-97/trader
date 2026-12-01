@@ -460,8 +460,12 @@ class TradingSystem:
                 self._set_status(row.id, SignalStatus.FAILED, f"pre-submit risk check: {decision.summary()}")
                 continue
             result = self._place(order, purpose="ENTRY", signal_id=row.id)
-            # IBKR reports some rejections as an immediate cancellation: both mean nothing was bought.
-            if result.status in (OrderStatus.REJECTED, OrderStatus.CANCELLED):
+            # IBKR reports some rejections as an immediate cancellation; a cancellation after a
+            # partial fill did buy shares and stays ORDERED (sync imports the fill and its exit plan).
+            nothing_bought = result.status is OrderStatus.REJECTED or (
+                result.status is OrderStatus.CANCELLED and result.filled_qty == 0
+            )
+            if nothing_bought:
                 self._set_status(
                     row.id,
                     SignalStatus.FAILED,
@@ -476,10 +480,16 @@ class TradingSystem:
             self._set_status(
                 row.id, SignalStatus.ORDERED, result.status.value, order_client_id=order.client_order_id
             )
-            self._notify(
-                f"Ordine inviato: {row.ticker} BUY {order.qty} az. limite {order.limit_price} USD "
-                f"({result.status.value})"
-            )
+            if result.status is OrderStatus.CANCELLED:
+                self._notify(
+                    f"Ordine {row.ticker} eseguito in parte: {result.filled_qty} az. comprate, "
+                    "il resto è stato annullato dal broker"
+                )
+            else:
+                self._notify(
+                    f"Ordine inviato: {row.ticker} BUY {order.qty} az. limite {order.limit_price} USD "
+                    f"({result.status.value})"
+                )
             executed += 1
             account = self.broker.account()
         return executed
