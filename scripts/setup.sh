@@ -12,6 +12,7 @@ die() { printf '\nERRORE: %s\n' "$*" >&2; exit 1; }
 
 command -v docker >/dev/null || die "Docker non trovato: installa Docker Desktop (Mac/Windows) o Docker Engine (Linux)."
 docker compose version >/dev/null 2>&1 || die "Manca il plugin 'docker compose'."
+docker info >/dev/null 2>&1 || die "Docker non è avviato: apri Docker Desktop (Mac: open -a Docker), aspetta che sia pronto e rilancia."
 command -v curl >/dev/null || die "curl non trovato."
 
 tg() {  # tg METHOD: risposta JSON di Telegram. Il token passa a curl da stdin (-K -), mai negli argomenti.
