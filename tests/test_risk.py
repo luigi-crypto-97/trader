@@ -369,3 +369,21 @@ def test_restricted_list_is_never_printed() -> None:
     limits = RiskLimits(restricted=["PRIVX"])
     assert "PRIVX" not in repr(limits) and "PRIVX" not in str(limits)
     assert limits.is_restricted("PRIVX")
+
+
+def test_delayed_quotes_accepted_only_with_the_paper_flag(make_quote, make_account, now) -> None:  # type: ignore[no-untyped-def]
+    from datetime import timedelta as td
+
+    delayed = make_quote(ts=now - td(minutes=15, seconds=30)).model_copy(update={"delayed": True})
+    strict = engine(RiskLimits()).evaluate(buy(), quote=delayed, account=make_account(), state=CLEAN, now=now)
+    assert {"realtime_quote", "quote_fresh"} <= failed(strict)
+    paper = RiskLimits(accept_delayed_quotes=True)
+    ok = engine(paper).evaluate(buy(), quote=delayed, account=make_account(), state=CLEAN, now=now)
+    assert ok.approved
+    stale = make_quote(ts=now - td(minutes=35)).model_copy(update={"delayed": True})
+    old = engine(paper).evaluate(buy(), quote=stale, account=make_account(), state=CLEAN, now=now)
+    assert failed(old) == {"quote_fresh"}  # the lag allowance is 15 minutes, not unlimited
+    live_stale = make_quote(ts=now - td(minutes=16))  # a stale real-time quote gets no allowance
+    assert "quote_fresh" in failed(
+        engine(paper).evaluate(buy(), quote=live_stale, account=make_account(), state=CLEAN, now=now)
+    )

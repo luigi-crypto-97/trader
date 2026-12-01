@@ -75,6 +75,10 @@ proporrebbe cluster vecchi di settimane. Un titolo già proposto non torna per 3
 - Le quotazioni IBKR ritardate (senza abbonamento in tempo reale) sono marcate come tali e datate
   15 minuti indietro: il controllo `realtime_quote` blocca le entrate invece di operare su prezzi
   vecchi. Le uscite restano sempre consentite: con dati non freschi o ritardati partono a mercato.
+  Eccezione per la sola fase paper: con `TRADER_PAPER_ACCEPT_DELAYED_DATA` e un conto paper
+  (codice `DU…`) le entrate accettano quotazioni ritardate fino a 15 minuti oltre il limite di
+  freschezza; su qualunque altro conto l'impostazione è ignorata. Il volume medio, se IBKR non
+  fornisce lo storico, viene dai prezzi giornalieri Massive aggiornati dal ciclo.
 - Dopo un'installazione nuova o un fermo, il ciclo recupera un giorno di Form 4 per volta (fino a
   35 giorni) come ultima fase, senza mai ritardare ordini e uscite.
 

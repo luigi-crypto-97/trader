@@ -47,6 +47,10 @@ class RiskLimits(BaseModel):
     max_price_deviation_pct: Decimal = Decimal("0.03")
     max_spread_pct: Decimal = Decimal("0.02")
     max_quote_age_seconds: int = 900
+    # Delayed (15-minute) quotes are refused for entries unless this is set. The runtime sets it only
+    # on IBKR paper accounts when TRADER_PAPER_ACCEPT_DELAYED_DATA is on; never from risk.yaml for live.
+    accept_delayed_quotes: bool = False
+    delayed_quote_lag_seconds: int = 900
     min_price: Decimal = Decimal("5")
     max_adv_pct: Decimal = Decimal("0.01")
     require_adv: bool = True
@@ -184,6 +188,10 @@ class Settings(BaseSettings):
     research_db_url: str = Field(default=f"sqlite:///{PROJECT_ROOT / 'var' / 'research.sqlite'}")
     massive_cache_dir: Path = PROJECT_ROOT / "var" / "cache" / "massive_raw"
     form345_cache_dir: Path = PROJECT_ROOT / "var" / "cache" / "form345"
+
+    # Paper trading without a paid real-time feed: entries may use IBKR's free 15-minute delayed
+    # quotes, but only when the connected account is a paper account (ids starting with "DU").
+    paper_accept_delayed_data: bool = False
 
     llm_enabled: bool = False
     llm_triage_model: str = "claude-haiku-5-5"

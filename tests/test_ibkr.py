@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from decimal import Decimal as D
+from pathlib import Path
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -283,3 +284,39 @@ def test_two_accounts_without_configuration_report_no_balance(ib: FakeIB) -> Non
     ]
     assert IbkrBroker(ib, clock=lambda: NOW).account().equity == D("0")
     assert IbkrBroker(ib, account="DU2", clock=lambda: NOW).account().equity == D("50000")
+
+
+def test_paper_account_detection_and_adv_fallback(ib: FakeIB) -> None:
+    from trader.broker.ibkr import is_paper_account
+
+    assert is_paper_account("DUR407949") and is_paper_account("du1234567")
+    assert not is_paper_account("U1234567") and not is_paper_account("")
+    ib.reqHistoricalData = lambda *a, **k: []  # type: ignore[method-assign]
+    broker = IbkrBroker(ib, clock=lambda: NOW)
+    broker.adv_fallback = lambda t: D("12345678") if t == "ACME" else None
+    q = broker.quote("ACME")
+    assert q is not None and q.avg_daily_dollar_volume == D("12345678")
+
+
+def test_runtime_accepts_delayed_data_only_on_paper(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from trader.broker.ibkr import IbkrBroker
+    from trader.config import Settings
+    from trader.runtime import build_runtime
+
+    for account, expected in (("DU7654321", True), ("U7654321", False)):
+        fake = FakeIB()
+        fake.managedAccounts = lambda a=account: [a]  # type: ignore[attr-defined]
+        types: list[int] = []
+        fake.reqMarketDataType = types.append  # type: ignore[attr-defined]
+        monkeypatch.setattr(IbkrBroker, "connect", classmethod(lambda cls, *a, f=fake, **k: cls(f)))
+        s = Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            db_url=f"sqlite:///{tmp_path / (account + '.sqlite')}",
+            broker="ibkr",
+            paper_accept_delayed_data=True,
+        )
+        rt = build_runtime(s)
+        assert rt.limits.accept_delayed_quotes is expected
+        assert rt.system.limits.accept_delayed_quotes is expected
+        assert types == ([3] if expected else [])
+        rt.db.engine.dispose()

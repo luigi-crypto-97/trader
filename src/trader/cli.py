@@ -223,11 +223,24 @@ def doctor() -> None:
                     )
                 else:
                     age = (datetime.now(UTC) - q.ts).total_seconds()
-                    checks["market_data"] = (
-                        f"ok, SPY {q.bid}/{q.ask}"
-                        if age <= 300
-                        else f"ATTENZIONE: SPY vecchia di {int(age // 60)} minuti (dati ritardati o "
-                        "mercato chiuso): le entrate vengono respinte finché i dati non sono in tempo reale"
+                    lag = rt.limits.delayed_quote_lag_seconds if q.delayed else 0
+                    if q.delayed and rt.limits.accept_delayed_quotes and age <= lag + 300:
+                        checks["market_data"] = (
+                            f"ok, SPY {q.bid}/{q.ask} "
+                            "(dati ritardati di 15 minuti, accettati solo sul conto paper)"
+                        )
+                    elif age <= 300:
+                        checks["market_data"] = f"ok, SPY {q.bid}/{q.ask}"
+                    else:
+                        checks["market_data"] = (
+                            f"ATTENZIONE: SPY vecchia di {int(age // 60)} minuti (dati ritardati o mercato "
+                            "chiuso): le entrate vengono respinte finché i dati non sono utilizzabili"
+                        )
+                    checks["volume_medio"] = (
+                        f"ok, SPY {q.avg_daily_dollar_volume:,.0f} USD al giorno"
+                        if q.avg_daily_dollar_volume
+                        else "ERRORE: volume medio non disponibile (né da IBKR né dai prezzi Massive): "
+                        "le entrate vengono respinte"
                     )
             finally:
                 rt.close()
@@ -501,6 +514,7 @@ def _one_cycle(rt: Runtime, *, ingest: bool, generate: bool, deadline: float | N
     if ingest and rt.settings.sec_user_agent:
         # Last: fills the 30-day window after a fresh install or downtime, with whatever time is left.
         optional("backfill", lambda: rt.backfill_lookback_once(deadline=deadline))
+        optional("prices", lambda: rt.update_prices_once(deadline=deadline))
     return out
 
 

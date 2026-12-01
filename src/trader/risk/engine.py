@@ -199,11 +199,21 @@ class RiskEngine:
             return RiskDecision(False, tuple(c.checks), trip)
 
         age = (now - quote.ts).total_seconds()
-        c.add("quote_fresh", 0 <= age <= lim.max_quote_age_seconds, f"quote age {int(age)}s")
+        delayed_ok = quote.delayed and lim.accept_delayed_quotes
+        allowance = lim.delayed_quote_lag_seconds if delayed_ok else 0
+        c.add(
+            "quote_fresh",
+            0 <= age <= lim.max_quote_age_seconds + allowance,
+            f"quote age {int(age)}s" + (" (delayed feed, paper account)" if delayed_ok else ""),
+        )
         c.add(
             "realtime_quote",
-            not quote.delayed,
-            "delayed market data: entries need a real-time feed" if quote.delayed else "real-time",
+            not quote.delayed or lim.accept_delayed_quotes,
+            "real-time"
+            if not quote.delayed
+            else "delayed data accepted (paper account)"
+            if delayed_ok
+            else "delayed market data: entries need a real-time feed",
         )
 
         ref = quote.ref_price

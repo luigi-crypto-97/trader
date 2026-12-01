@@ -8,10 +8,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
 
 from trader.approval.telegram import TelegramBot
 from trader.audit import AuditLog
-from trader.broker.base import Broker
+from trader.broker.base import NEW_YORK, Broker
 from trader.broker.commissions import IbkrTieredUS
 from trader.broker.simulated import SimulatedBroker
 from trader.config import RiskLimits, Settings
@@ -144,6 +146,37 @@ class Runtime:
             "left": len(todo),
         }
 
+    def update_prices_once(
+        self, *, days: int = 35, deadline: float | None = None
+    ) -> dict[str, object] | None:
+        """Keep the Massive daily price cache current (ADV fallback, forward test): fetch missing
+        weekdays up to yesterday, newest first, while time is left (free plan: 5 calls/minute)."""
+        if not os.environ.get("TRADER_MASSIVE_API_KEY"):
+            return None
+        from trader.data.prices import MassiveClient, PriceCache, PriceDataError
+
+        cache = PriceCache(self.settings.massive_cache_dir)
+        today = self.clock().astimezone(NEW_YORK).date()
+        todo = [
+            d
+            for d in (today - timedelta(days=i) for i in range(1, days + 1))
+            if d.weekday() < 5 and not cache.has(d)
+        ]
+        if not todo:
+            return None
+        client = MassiveClient()
+        fetched: list[str] = []
+        for d in todo:
+            if deadline is not None and time.monotonic() + 20 > deadline:
+                break
+            try:
+                cache.write(d, client.grouped_daily(d))
+            except PriceDataError as exc:  # e.g. the latest day is not served yet on the free plan
+                log.info("prices for %s not available yet: %s", d, exc)
+                continue
+            fetched.append(d.isoformat())
+        return {"fetched": fetched, "left": len(todo) - len(fetched)}
+
     # ---------------------------------------------------------- signals
     def _record_llm_outcome(self, outcome: AnalysisOutcome) -> None:
         self.audit.record(
@@ -189,6 +222,30 @@ class Runtime:
         return [(s, self.system.submit_signal(s)) for s in tradable]
 
 
+ADV_SESSIONS = 20
+
+
+def cached_adv(cache_dir: Path, sessions: int = ADV_SESSIONS) -> Callable[[str], Decimal | None]:
+    """Average dollar volume over the last ``sessions`` cached Massive sessions (None with fewer
+    than half of them). Used when the broker serves no daily history."""
+    from trader.data.prices import PriceCache
+
+    def adv(ticker: str) -> Decimal | None:
+        cache = PriceCache(cache_dir)
+        values: list[Decimal] = []
+        for day in reversed(cache.days()[-(sessions + 10) :]):
+            bar = cache.read(day, {ticker}).get(ticker)
+            if bar is not None and bar.volume and bar.close:
+                values.append(bar.close * bar.volume)
+            if len(values) == sessions:
+                break
+        if len(values) < sessions // 2:
+            return None
+        return sum(values, Decimal("0")) / len(values)
+
+    return adv
+
+
 def build_runtime(settings: Settings | None = None) -> Runtime:
     settings = settings or Settings()
     db = Database(settings.db_url)
@@ -211,15 +268,25 @@ def build_runtime(settings: Settings | None = None) -> Runtime:
                 slippage_bps=settings.sim_slippage_bps,
             )
     else:
-        from trader.broker.ibkr import IbkrBroker
+        from trader.broker.ibkr import IbkrBroker, is_paper_account
 
-        broker = IbkrBroker.connect(
+        ibkr = IbkrBroker.connect(
             settings.ibkr_host,
             settings.ibkr_port,
             settings.ibkr_client_id,
             settings.ibkr_account,
             settings.ibkr_market_data_type,
         )
+        ibkr.adv_fallback = cached_adv(settings.massive_cache_dir)
+        if settings.paper_accept_delayed_data:
+            account = ibkr.trading_account()
+            if is_paper_account(account):
+                ibkr.use_delayed_data()
+                limits = limits.model_copy(update={"accept_delayed_quotes": True})
+                log.info("paper account %s: delayed quotes accepted for entries", account)
+            else:
+                log.warning("TRADER_PAPER_ACCEPT_DELAYED_DATA ignored: %r is not a paper account", account)
+        broker = ibkr
     telegram = None
     if settings.telegram_bot_token and settings.telegram_chat_id:
         telegram = TelegramBot(settings.telegram_bot_token.get_secret_value(), settings.telegram_chat_id, db)

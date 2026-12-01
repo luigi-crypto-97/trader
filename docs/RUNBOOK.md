@@ -15,14 +15,14 @@ automatico.
 | 1 | Scegliere il computer sempre acceso che esegue il sistema (consigliato un piccolo server Linux; va bene anche un Mac o un PC con Docker) e installare **Docker** | — | 15 min |
 | 2 | Aprire il **conto paper** IBKR e annotare username e password del paper | Client Portal → Settings → Paper Trading Account | 5 min |
 | 3 | Reimpostare il saldo paper a **1.000 USD** (consigliato: il dimensionamento usa comunque al massimo 1.000 USD grazie a `capital_cap`, ma drawdown e perdita giornaliera si misurano sul saldo del conto) | Client Portal → Settings → Paper Trading Account Reset | 2 min |
-| 4 | **Dati di mercato in tempo reale**: abbonare il conto reale ai dati USA non professionali (NYSE, Nasdaq, NYSE American in streaming, circa 4,50 USD/mese: verificare il prezzo) e attivare la **condivisione dei dati con il conto paper** | Client Portal → Settings → Market Data Subscriptions; Paper Trading Account → Share real-time market data | 10 min |
+| 4 | **Solo per il denaro reale**: dati USA in tempo reale (stato non professional; *US Securities Snapshot and Futures Value Bundle (NP,L1)* + *US Equity and Options Add-On Streaming Bundle (NP)*, circa 15 USD/mese). Sul conto paper non servono: il sistema usa i dati ritardati gratuiti | Client Portal → Settings → Market Data Subscriptions | 10 min |
 | 5 | Creare il **bot Telegram** con @BotFather (comando `/newbot`) e copiare il token | Telegram | 3 min |
 | 6 | Creare la chiave gratuita **Massive** (prezzi per il forward test) | massive.com → Dashboard → API Keys | 3 min |
 | 7 | Eseguire la configurazione guidata e rispondere alle domande | `./scripts/setup.sh` | 5 min |
 
-Senza il punto 4 il sistema funziona ma con quotazioni ritardate di 15 minuti: le riconosce e
-**non apre posizioni** (le uscite restano sempre consentite). Il forward test, che non dipende
-dagli ordini, prosegue comunque.
+Sul conto paper il sistema accetta le quotazioni ritardate di 15 minuti (gratuite) e calcola il
+volume medio dai prezzi Massive: gli ordini paper li simula IBKR con i suoi prezzi. Sul conto reale
+le quotazioni ritardate sono sempre rifiutate per le entrate: lì il punto 4 è obbligatorio.
 
 Facoltativo: chiave API Anthropic per l'analisi degli 8-K con Claude (lo script la chiede).
 

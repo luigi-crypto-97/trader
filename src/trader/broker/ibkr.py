@@ -40,6 +40,7 @@ log = logging.getLogger(__name__)
 
 DELAYED_DATA_TYPES = frozenset({3, 4})  # 3 delayed, 4 delayed-frozen (IBKR API)
 DELAYED_DATA_LAG = timedelta(minutes=15)
+PAPER_ACCOUNT_PREFIX = "DU"  # IBKR paper trading accounts
 FALLBACK_TIMEOUT = 10.0  # seconds per account fallback request
 FALLBACK_RETRY = 60.0  # seconds between fallback attempts
 
@@ -101,6 +102,7 @@ class IbkrBroker:
         self.clock = clock
         self.settle_wait = settle_wait
         self._fallback_at = -FALLBACK_RETRY
+        self.adv_fallback: Callable[[str], Decimal | None] | None = None
         self._contracts: dict[str, Any] = {}
         self._adv: dict[tuple[str, date], Decimal | None] = {}
 
@@ -254,22 +256,38 @@ class IbkrBroker:
 
     # ----------------------------------------------------------- market data
     def _average_dollar_volume(self, ticker: str, contract: Any) -> Decimal | None:
+        """20-30 session average dollar volume from IBKR daily bars; when IBKR serves no history
+        (no market data subscription), from ``adv_fallback`` (e.g. the Massive price cache)."""
         key = (ticker, self.clock().date())
         if key not in self._adv:
-            bars = self.ib.reqHistoricalData(
-                contract,
-                endDateTime="",
-                durationStr="30 D",
-                barSizeSetting="1 day",
-                whatToShow="TRADES",
-                useRTH=True,
-                formatDate=2,
-            )
+            try:
+                bars = self.ib.reqHistoricalData(
+                    contract,
+                    endDateTime="",
+                    durationStr="30 D",
+                    barSizeSetting="1 day",
+                    whatToShow="TRADES",
+                    useRTH=True,
+                    formatDate=2,
+                )
+            except Exception as exc:  # no permission, pacing: use the fallback
+                log.warning("historical data for %s unavailable: %s", ticker, type(exc).__name__)
+                bars = []
             values = [
                 Decimal(str(b.close)) * Decimal(str(b.volume)) for b in bars or [] if b.volume and b.close
             ]
-            self._adv[key] = (sum(values, Decimal("0")) / len(values)) if values else None
+            adv = (sum(values, Decimal("0")) / len(values)) if values else None
+            if adv is None and self.adv_fallback is not None:
+                adv = self.adv_fallback(ticker)
+            self._adv[key] = adv
         return self._adv[key]
+
+    def trading_account(self) -> str:
+        return self._resolved_account()
+
+    def use_delayed_data(self) -> None:
+        """Ask for delayed data where no subscription exists (real-time is still sent when there is)."""
+        self.ib.reqMarketDataType(3)
 
     def quote(self, ticker: str) -> Quote | None:
         self._require_connection()
@@ -402,3 +420,7 @@ class IbkrBroker:
                 )
             )
         return out
+
+
+def is_paper_account(account: str) -> bool:
+    return account.upper().startswith(PAPER_ACCOUNT_PREFIX)
