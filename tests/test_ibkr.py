@@ -382,3 +382,23 @@ def test_cached_adv_needs_enough_recent_sessions(tmp_path: Path) -> None:
     assert cached_adv(tmp_path, sessions=60, clock=lambda: now)("ACME") is None  # fewer than half
     later = datetime(2026, 12, 10, 15, tzinfo=UTC)
     assert cached_adv(tmp_path, clock=lambda: later)("ACME") is None  # stale cache
+
+
+def test_cached_adv_ignores_a_file_dated_today(tmp_path: Path) -> None:
+    from datetime import date, timedelta
+
+    from trader.data.prices import PriceCache
+    from trader.marketdata import Bar
+    from trader.runtime import cached_adv
+
+    cache = PriceCache(tmp_path)
+    day, written = date(2026, 11, 27), 0
+    while written < 20:
+        if day.weekday() < 5:
+            cache.write(day, {"ACME": Bar(day, D("10"), D("10"), D("10"), D("10"), D("1000"))})
+            written += 1
+        day -= timedelta(days=1)
+    today = date(2026, 11, 30)
+    cache.write(today, {"ACME": Bar(today, D("10"), D("10"), D("10"), D("10"), D("999999"))})
+    now = datetime(2026, 11, 30, 18, tzinfo=UTC)
+    assert cached_adv(tmp_path, clock=lambda: now)("ACME") == D("10000")
