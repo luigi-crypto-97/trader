@@ -543,6 +543,14 @@ def run(
     _setup_logging()
     rt = _start_runtime()
     typer.echo(f"Avvio: broker={rt.broker.name}, approvazione={rt.settings.approval_mode}, ciclo={interval}s")
+    if rt.telegram is not None:
+        try:  # best effort: a Telegram outage must not stop the trading loop
+            rt.telegram.notify(
+                f"Trader avviato: broker {rt.broker.name}, approvazione {rt.settings.approval_mode}, "
+                f"ciclo ogni {interval // 60} min. Comandi: /status /pending /kill"
+            )
+        except Exception as exc:
+            log.warning("startup notification failed: %s", type(exc).__name__)
     next_cycle = 0.0
     alerts = FailureAlerts()
     # Reconnections reuse the start environment settings; risk.yaml and the restricted list are

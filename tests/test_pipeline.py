@@ -646,3 +646,31 @@ def test_exit_order_type_follows_quote_quality(
     assert system.run_cycle().exits == 1
     (sell,) = [o for o in broker.orders.values() if o.request.side is Side.SELL]
     assert sell.request.order_type is expected
+
+
+@pytest.mark.parametrize("status", [OrderStatus.CANCELLED, OrderStatus.REJECTED])
+def test_entry_refused_by_broker_fails_the_signal_and_tells_the_user(env, status: OrderStatus) -> None:  # type: ignore[no-untyped-def]
+    from trader.domain import OrderResult, SignalStatus
+
+    system, broker, _clock, notifier = env
+    sig = make_signal()
+    system.submit_signal(sig)
+    system.run_cycle()
+    system.decide(sig.id, approve=True, actor="tester")
+    broker.place = lambda order: OrderResult(  # type: ignore[method-assign]
+        client_order_id=order.client_order_id, broker_order_id="1", status=status, message="no USD cash"
+    )
+    assert system.run_cycle().executed == 0
+    row = system.get_signal(sig.id)
+    assert row is not None and row["status"] == SignalStatus.FAILED.value
+    assert any("NON accettato" in m and "no USD cash" in m for m in notifier.messages)
+
+
+def test_entry_sent_is_notified(env) -> None:  # type: ignore[no-untyped-def]
+    system, _broker, _clock, notifier = env
+    sig = make_signal()
+    system.submit_signal(sig)
+    system.run_cycle()
+    system.decide(sig.id, approve=True, actor="tester")
+    assert system.run_cycle().executed == 1
+    assert any(m.startswith("Ordine inviato: ACME BUY") for m in notifier.messages)
