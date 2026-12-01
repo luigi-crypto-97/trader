@@ -402,3 +402,14 @@ def test_cached_adv_ignores_a_file_dated_today(tmp_path: Path) -> None:
     cache.write(today, {"ACME": Bar(today, D("10"), D("10"), D("10"), D("10"), D("999999"))})
     now = datetime(2026, 11, 30, 18, tzinfo=UTC)
     assert cached_adv(tmp_path, clock=lambda: now)("ACME") == D("10000")
+
+
+def test_cash_by_currency_falls_back_to_totals_in_base_currency(ib: FakeIB) -> None:
+    ib.accountValues = lambda account="": [  # type: ignore[method-assign]
+        NS(account="DU1", tag="TotalCashValue", currency="EUR", value="1000.00"),
+        NS(account="DU1", tag="NetLiquidation", currency="EUR", value="1000.00"),
+    ]
+    ib.items = []
+    broker = IbkrBroker(ib, clock=lambda: NOW)
+    assert broker.cash_by_currency() == {"EUR": D("1000.00")}
+    assert broker.account().equity == D("0")  # euros are not dollars: nothing to buy US stocks with

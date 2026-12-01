@@ -215,11 +215,11 @@ class IbkrBroker:
     def cash_by_currency(self) -> dict[str, Decimal]:
         """Cash balance per currency (diagnostics: the system trades only with USD cash)."""
         self._require_connection()
-        return {
-            cur: val
-            for (tag, cur), val in self._account_values().items()
-            if tag == "CashBalance" and cur != "BASE"
-        }
+        vals = self._account_values()
+        cash = {cur: val for (tag, cur), val in vals.items() if tag == "CashBalance" and cur != "BASE"}
+        if not cash:  # some sessions only send totals, in the base currency
+            cash = {cur: val for (tag, cur), val in vals.items() if tag == "TotalCashValue" and cur != "BASE"}
+        return cash
 
     def account(self) -> AccountSnapshot:
         self._require_connection()
