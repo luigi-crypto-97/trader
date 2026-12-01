@@ -92,5 +92,11 @@ class FxRates:
             raise FxError(f"no ECB {currency} rate within {MAX_LOOKBACK_DAYS} days before {day}")
         return found
 
+    def cached_rate(self, currency: str, day: date) -> Decimal | None:
+        """Latest cached rate within MAX_LOOKBACK_DAYS before ``day``, without any network call."""
+        if currency.upper() == "EUR":
+            return Decimal("1")
+        return self._cached(currency, day)
+
     def to_eur(self, amount: Decimal, currency: str, day: date) -> Decimal:
         return amount / self.rate(currency, day)

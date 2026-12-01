@@ -520,3 +520,25 @@ def test_ecb_lookup_survives_network_errors_and_retries_later(
     assert usd_per("EUR") is None and len(calls) == 1  # not retried right away
     clock[0] = ECB_RETRY + 1
     assert usd_per("EUR") is None and len(calls) == 2
+
+
+def test_ecb_lookup_falls_back_to_the_last_cached_rate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import date
+
+    import httpx
+
+    from trader.data.fx import EcbClient
+    from trader.db import Database, FxRateRow
+    from trader.runtime import ecb_usd_per
+
+    def unreachable(self: EcbClient, currency: str, start: date, end: date) -> dict[date, D]:
+        raise httpx.ReadTimeout("slow")
+
+    monkeypatch.setattr(EcbClient, "fetch", unreachable)
+    db = Database(f"sqlite:///{tmp_path / 'fx3.sqlite'}")
+    with db.session() as s:  # yesterday's rate only; today's is not published or not reachable
+        s.add(FxRateRow(currency="USD", day=date(2026, 11, 23), rate=D("1.15")))
+    usd_per = ecb_usd_per(db, clock=lambda: NOW)  # NOW is 24/11/2026, a weekday
+    assert usd_per("EUR") == D("1.15")

@@ -291,8 +291,13 @@ def ecb_usd_per(
             usd = fx.rate("USD", day)  # USD per 1 EUR
             memo[(cur, day)] = usd if cur == "EUR" else usd / fx.rate(cur, day)
         except Exception as exc:  # network, ECB format, missing rate: never break the account
-            log.warning("no ECB rate for %s: %s", cur, type(exc).__name__)
             failed_at[cur] = monotonic()
+            # The last rate already cached (up to 10 days) keeps equity stable while the ECB is down.
+            usd_c, cur_c = fx.cached_rate("USD", day), fx.cached_rate(cur, day)
+            if usd_c is not None and cur_c is not None:
+                log.warning("ECB unreachable (%s): using the last cached %s rate", type(exc).__name__, cur)
+                return usd_c / cur_c
+            log.warning("no ECB rate for %s: %s", cur, type(exc).__name__)
             return None
         failed_at.pop(cur, None)
         return memo[(cur, day)]
