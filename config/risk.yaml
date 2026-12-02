@@ -16,8 +16,8 @@ min_conviction: 0.5
 default_stop_loss_pct: 0.08
 min_stop_loss_pct: 0.02
 max_stop_loss_pct: 0.25         # lo stop catastrofico del segnale insider (config/signals.yaml)
-allow_fractional: true
-qty_step: 0.0001
+allow_fractional: false         # l'API IBKR rifiuta gli ordini frazionari (errore 10243): solo azioni intere
+qty_step: 1
 limit_offset_pct: 0.002         # limite d'acquisto = ask + 0,2%
 
 # Controlli sull'ordine

@@ -399,3 +399,38 @@ def test_delayed_quote_settings_cannot_come_from_a_file(tmp_path) -> None:  # ty
         load_risk_limits(cfg)
     with pytest.raises(ValueError):
         RiskLimits(delayed_quote_lag_seconds=86400)
+
+
+def test_repository_config_sends_whole_shares_only() -> None:
+    from trader.config import Settings
+
+    limits = load_risk_limits(Settings(_env_file=None).risk_config_path)  # type: ignore[call-arg]
+    assert limits.allow_fractional is False and limits.qty_step == D("1")  # IBKR API error 10243
+
+
+def test_whole_shares_sizing_rounds_down_and_rejects_when_one_share_is_too_risky(
+    make_quote, make_account
+) -> None:  # type: ignore[no-untyped-def]
+    whole = RiskLimits(
+        allow_fractional=False,
+        qty_step=D("1"),
+        capital_cap=D("1000"),
+        risk_per_trade_pct=D("0.02"),
+        max_stop_loss_pct=D("0.25"),
+    )
+    cheap = plan_entry(
+        signal(stop_loss_pct=D("0.25")),
+        make_quote(bid="7.99", ask="8.01", last="8"),
+        make_account(),
+        whole,
+        IbkrTieredUS(),
+    )
+    assert isinstance(cheap, EntryPlan) and cheap.qty == cheap.qty.to_integral_value() and cheap.qty >= 1
+    pricey = plan_entry(
+        signal(stop_loss_pct=D("0.25")),
+        make_quote(bid="179.9", ask="180.1", last="180"),
+        make_account(),
+        whole,
+        IbkrTieredUS(),
+    )
+    assert isinstance(pricey, SizingRejection) and "rounds to zero" in pricey.reason
