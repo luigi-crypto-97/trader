@@ -434,3 +434,13 @@ def test_whole_shares_sizing_rounds_down_and_rejects_when_one_share_is_too_risky
         IbkrTieredUS(),
     )
     assert isinstance(pricey, SizingRejection) and "rounds to zero" in pricey.reason
+
+
+def test_selling_a_fractional_holding_is_allowed_with_whole_share_entries(
+    make_quote, make_account, now
+) -> None:  # type: ignore[no-untyped-def]
+    whole = RiskLimits(allow_fractional=False, qty_step=D("1"))
+    held = make_account(positions={"ACME": ("0.4567", "50")})
+    sell = OrderRequest(ticker="ACME", side=Side.SELL, qty=D("0.4567"), order_type=OrderType.MARKET)
+    killed = RiskState(kill_switch=True, orders_today=0, start_of_day_equity=D("1000"), peak_equity=D("1000"))
+    assert engine(whole).evaluate(sell, quote=make_quote(), account=held, state=killed, now=now).approved
