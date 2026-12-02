@@ -80,6 +80,7 @@ Comandi utili (dalla cartella del progetto):
 | Segnali in attesa | `docker compose run --rm --no-deps trader signals list --status PENDING_APPROVAL` |
 | Fermare / riavviare | `docker compose stop` / `docker compose up -d` |
 | Aggiornare il codice | `git pull && docker compose up -d --build` |
+| Dopo una modifica a `config/` (rischio, segnali, restricted list) | `docker compose restart trader`: la configurazione si legge solo all'avvio |
 
 ## 4. Forward test (una volta al mese)
 
