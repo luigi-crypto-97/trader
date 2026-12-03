@@ -567,3 +567,12 @@ def test_rejection_reason_comes_from_the_trade_log(ib: FakeIB) -> None:
     )
     assert res.status is OrderStatus.REJECTED
     assert res.message == "Error 201: Order rejected - reason: insufficient cash"
+
+
+def test_trade_message_handles_sparse_logs() -> None:
+    from trader.broker.ibkr import _trade_message
+
+    assert _trade_message(NS(log=None)) == ""
+    assert _trade_message(NS(log=[])) == ""
+    assert _trade_message(NS()) == ""
+    assert _trade_message(NS(log=[NS(), NS(message="Submitted"), NS(message="")])) == "Submitted"
