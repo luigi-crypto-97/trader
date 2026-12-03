@@ -405,7 +405,7 @@ class IbkrBroker:
         for f in getattr(trade, "fills", []) or []:
             c = _commission(getattr(f.commissionReport, "commission", None))
             commission += c or Decimal("0")
-        log_msg = trade.log[-1].message if getattr(trade, "log", None) else ""
+        log_msg = _trade_message(trade)
         return OrderResult(
             client_order_id=client_order_id,
             broker_order_id=str(trade.order.permId or trade.order.orderId or ""),
@@ -493,3 +493,18 @@ class IbkrBroker:
 
 def is_paper_account(account: str) -> bool:
     return account.upper().startswith(PAPER_ACCOUNT_PREFIX)
+
+
+def _trade_message(trade: Any) -> str:
+    """The broker's own explanation: the error entries of the trade log (e.g. "Error 201: Order
+    rejected - reason: ..."), else the last non-empty log message."""
+    entries = getattr(trade, "log", None) or []
+    errors = [
+        f"Error {e.errorCode}: {e.message}"
+        for e in entries
+        if getattr(e, "errorCode", 0) and getattr(e, "message", "")
+    ]
+    if errors:
+        return " | ".join(dict.fromkeys(errors))
+    messages = [m for e in entries if (m := getattr(e, "message", ""))]
+    return messages[-1] if messages else ""

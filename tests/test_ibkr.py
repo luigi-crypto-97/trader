@@ -542,3 +542,28 @@ def test_ecb_lookup_falls_back_to_the_last_cached_rate(
         s.add(FxRateRow(currency="USD", day=date(2026, 11, 23), rate=D("1.15")))
     usd_per = ecb_usd_per(db, clock=lambda: NOW)  # NOW is 24/11/2026, a weekday
     assert usd_per("EUR") == D("1.15")
+
+
+def test_rejection_reason_comes_from_the_trade_log(ib: FakeIB) -> None:
+    def rejecting(contract: Any, order: Any) -> Any:
+        order.permId, order.orderId = 778, 13
+        trade = NS(
+            contract=contract,
+            order=order,
+            fills=[],
+            log=[
+                NS(message="", errorCode=0),
+                NS(message="Order rejected - reason: insufficient cash", errorCode=201),
+                NS(message="", errorCode=0),
+            ],
+            orderStatus=NS(status="Inactive", filled=0, avgFillPrice=0.0),
+        )
+        ib._trades.append(trade)
+        return trade
+
+    ib.placeOrder = rejecting  # type: ignore[method-assign]
+    res = IbkrBroker(ib, clock=lambda: NOW, settle_wait=0).place(
+        OrderRequest(ticker="UVV", side=Side.BUY, qty=D("1"), limit_price=D("50"))
+    )
+    assert res.status is OrderStatus.REJECTED
+    assert res.message == "Error 201: Order rejected - reason: insufficient cash"
